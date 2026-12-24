@@ -1,7 +1,8 @@
 'use server';
 
-import type { Prisma } from '@/../prisma/prisma/client';
+import { Prisma } from '@/../prisma/prisma/client';
 import { papelNaEntidade, podeEditarRegistros } from '@/lib/acesso';
+import { idsDaSelecao } from '@/lib/consulta-registros';
 import { verifySession } from '@/lib/dal';
 import {
   conflitoDeConcorrencia,
@@ -17,6 +18,7 @@ import { prisma } from '@/lib/prisma';
 import { camposDaEntidade, layoutDoPreenchimento, lerDados } from '@/lib/registros';
 import { parseId } from '@/lib/schemas/comum';
 import { errosPorCampo, montarSchemaRegistro, type ValorRegistro } from '@/lib/schemas/registros';
+import { selecaoSchema } from '@/lib/schemas/selecao';
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 
@@ -254,4 +256,95 @@ export async function excluirRegistro(registroIdTexto: unknown): Promise<Resulta
   atualizarTelas(acesso.areaId, entidadeId);
 
   return { ok: true };
+}
+
+export type ResultadoExclusaoEmMassa = { erro: string } | { excluidos: number; bloqueados: number; aviso: string | null };
+
+/** Registros apagados por comando (evita listas `IN` enormes). */
+const PEDACO_EXCLUSAO = 2_000;
+
+/**
+ * Exclui vários registros de uma vez, com as mesmas regras da exclusão individual: quem é
+ * referenciado por registros de OUTRAS entidades fica (e é informado); vínculos vindos da
+ * própria entidade saem junto. Tudo numa transação: se o banco recusar algo no meio (um
+ * vínculo novo surgiu), nada é excluído.
+ *
+ * Na seleção "todos que atendem aos filtros", os registros são recalculados aqui; se o número
+ * não for o que a pessoa viu, nada é excluído.
+ */
+export async function excluirRegistros(entidadeIdTexto: unknown, selecaoBruta: unknown): Promise<ResultadoExclusaoEmMassa> {
+  const usuario = await verifySession();
+
+  if (!usuario) return { erro: 'Sua sessão expirou. Entre novamente.' };
+
+  const entidadeId = parseId(entidadeIdTexto);
+  const acesso = entidadeId ? await papelNaEntidade(entidadeId, usuario.id) : null;
+
+  if (!entidadeId || !acesso || !podeEditarRegistros(acesso.papel)) return { erro: SEM_PERMISSAO };
+
+  const selecao = selecaoSchema.safeParse(selecaoBruta);
+
+  if (!selecao.success) return { erro: selecao.error.issues[0]?.message ?? 'Seleção inválida.' };
+
+  let resultado: { excluidos: number; bloqueados: number; aviso: string | null };
+
+  try {
+    resultado = await emTransacao(
+      async (tx) => {
+        if (!(await travarEntidade(tx, entidadeId, 'compartilhada'))) throw new ErroIntegridade(SEM_PERMISSAO);
+
+        const campos = await camposDaEntidade(entidadeId, tx);
+        const { ids, mudou } = await idsDaSelecao(tx, entidadeId, campos, selecao.data);
+
+        if (mudou)
+          throw new ErroIntegridade('Os registros que atendem aos filtros mudaram desde a seleção. Confira a tabela e tente de novo; nada foi excluído.');
+
+        if (!ids.length) throw new ErroIntegridade('Nenhum dos registros selecionados existe mais.');
+
+        // Referenciados por outras entidades (todos os vínculos, inclusive de campos ocultos).
+        const bloqueados = new Set<bigint>();
+        const porEntidade = new Map<string, Set<bigint>>();
+
+        for (let inicio = 0; inicio < ids.length; inicio += PEDACO_EXCLUSAO) {
+          const vinculos = await tx.$queryRaw<{ origem: bigint; destino: bigint; entidade: string }[]>`
+            SELECT rr.Registro_origem_id AS origem, rr.Registro_destino_id AS destino, e.nome AS entidade
+            FROM registros_relacionamentos rr
+            JOIN campos_entidade c ON c.id = rr.Campo_entidade_id
+            JOIN entidades e ON e.id = c.Entidade_id
+            WHERE rr.Registro_destino_id IN (${Prisma.join(ids.slice(inicio, inicio + PEDACO_EXCLUSAO))}) AND c.Entidade_id <> ${entidadeId}`;
+
+          for (const vinculo of vinculos) {
+            bloqueados.add(BigInt(vinculo.destino));
+            porEntidade.set(vinculo.entidade, (porEntidade.get(vinculo.entidade) ?? new Set()).add(BigInt(vinculo.origem)));
+          }
+        }
+
+        const apagar = ids.filter((id) => !bloqueados.has(id));
+
+        for (let inicio = 0; inicio < apagar.length; inicio += PEDACO_EXCLUSAO) {
+          const pedaco = apagar.slice(inicio, inicio + PEDACO_EXCLUSAO);
+
+          await tx.registros_relacionamentos.deleteMany({ where: { Registro_destino_id: { in: pedaco }, campos_entidade: { Entidade_id: entidadeId } } });
+          await tx.registros.deleteMany({ where: { id: { in: pedaco }, Entidade_id: entidadeId } });
+        }
+
+        const referencias = [...porEntidade].map(([entidade, origens]) => ({ entidade, total: origens.size }));
+        const aviso = bloqueados.size
+          ? `${bloqueados.size} ${bloqueados.size === 1 ? 'registro não foi excluído' : 'registros não foram excluídos'}: ${descreverReferencias(referencias)} para ${bloqueados.size === 1 ? 'ele' : 'eles'}.`
+          : null;
+
+        return { excluidos: apagar.length, bloqueados: bloqueados.size, aviso };
+      },
+      // Milhares de registros podem levar mais que os 5 s padrão de uma transação.
+      { tempoLimite: 120_000 }
+    );
+  } catch (erro) {
+    if (violouChaveEstrangeira(erro)) return { erro: 'Um dos registros passou a ser referenciado durante a exclusão. Nada foi excluído; tente de novo.' };
+
+    return respostaDeErro(erro, 'Não foi possível excluir os registros. Tente novamente.') as { erro: string };
+  }
+
+  atualizarTelas(acesso.areaId, entidadeId);
+
+  return resultado;
 }

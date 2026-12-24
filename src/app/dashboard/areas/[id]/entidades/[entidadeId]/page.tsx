@@ -3,15 +3,20 @@ import { TelaRegistros } from '@/components/registros/tela-registros';
 import { Badge } from '@/components/ui/badge';
 import { buttonVariants } from '@/components/ui/button';
 import { papelNaArea, podeEditarRegistros } from '@/lib/acesso';
+import { carregarRegistros, regrasDaEntidade, rotulosDosFiltros } from '@/lib/consulta-registros';
 import { requireSession } from '@/lib/dal';
 import { prisma } from '@/lib/prisma';
-import { camposDaEntidade, chavesDeExibicao, layoutsDaEntidade, opcoesDeRelacionamento, paginaDeRegistros } from '@/lib/registros';
+import { camposDaEntidade, layoutsDaEntidade } from '@/lib/registros';
 import { parseId } from '@/lib/schemas/comum';
+import { decodificarFiltros, filtrosPadrao, PARAMETRO_FILTROS, sanitizarFiltros } from '@/lib/schemas/filtros';
 import { Settings2Icon } from 'lucide-react';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 
-type Props = { params: Promise<{ id: string; entidadeId: string }>; searchParams: Promise<{ pagina?: string; formulario?: string }> };
+type Props = { params: Promise<{ id: string; entidadeId: string }>; searchParams: Promise<Record<string, string | string[] | undefined>> };
+
+/** Primeiro valor de um parâmetro da URL. */
+const parametro = (valor: string | string[] | undefined) => (Array.isArray(valor) ? valor[0] : valor);
 
 export default async function Page({ params, searchParams }: Props) {
   const usuario = await requireSession();
@@ -33,17 +38,21 @@ export default async function Page({ params, searchParams }: Props) {
 
   if (!entidade) notFound();
 
-  const { pagina: paginaTexto, formulario } = await searchParams;
+  const busca = await searchParams;
   const podeEditar = podeEditarRegistros(papel);
   const campos = await camposDaEntidade(entidadeId);
-  const destinos = [...new Set(campos.flatMap((campo) => (campo.Entidade_destino_id ? [campo.Entidade_destino_id] : [])))];
-  const chaves = await chavesDeExibicao(destinos);
+  const colunas = campos.map((campo) => ({ chave: campo.chave, nome: campo.nome, tipo: campo.tipo }));
+  // Filtros da URL nunca são confiados: só colunas visíveis, operadores do tipo e valores válidos.
+  const filtros = sanitizarFiltros(decodificarFiltros(parametro(busca[PARAMETRO_FILTROS])) ?? filtrosPadrao(), colunas);
+  const opcoesConsulta = { lote: Number.parseInt(parametro(busca.lote) ?? '1', 10) || 1, tudo: parametro(busca.tudo) === '1' };
 
-  const [layouts, pagina, opcoes] = await Promise.all([
+  const [layouts, consulta, rotulosFiltro, regras, totalEntidade] = await Promise.all([
     // Quem só lê também recebe os layouts: a tabela usa os rótulos do formulário.
     layoutsDaEntidade(entidadeId, campos),
-    paginaDeRegistros(entidadeId, campos, chaves, Number.parseInt(paginaTexto ?? '1', 10) || 1),
-    podeEditar ? opcoesDeRelacionamento(destinos, chaves) : {},
+    carregarRegistros(entidadeId, campos, filtros, opcoesConsulta),
+    rotulosDosFiltros(filtros, campos),
+    regrasDaEntidade(entidadeId),
+    prisma.registros.count({ where: { Entidade_id: entidadeId } }),
   ]);
 
   const dono = papel === 'dono';
@@ -78,13 +87,13 @@ export default async function Page({ params, searchParams }: Props) {
           dono={dono}
           podeEditar={podeEditar}
           layouts={layouts}
-          layoutInicial={formulario ?? null}
-          colunas={campos.map((campo) => ({ chave: campo.chave, nome: campo.nome, tipo: campo.tipo }))}
-          registros={pagina.registros}
-          opcoes={opcoes}
-          pagina={pagina.pagina}
-          totalPaginas={pagina.totalPaginas}
-          total={pagina.total}
+          layoutInicial={parametro(busca.formulario) ?? null}
+          colunas={colunas}
+          registros={consulta.registros}
+          lote={{ total: consulta.total, bytes: consulta.bytes, lote: consulta.lote, totalLotes: consulta.totalLotes, tudo: consulta.tudo, totalEntidade }}
+          filtros={filtros}
+          rotulosFiltro={rotulosFiltro}
+          regras={regras}
         />
       </div>
     </>

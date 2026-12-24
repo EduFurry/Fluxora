@@ -1,6 +1,6 @@
 import 'server-only';
 
-import type { Prisma } from '@/../prisma/prisma/client';
+import { Prisma } from '@/../prisma/prisma/client';
 import { prisma } from '@/lib/prisma';
 
 /**
@@ -40,10 +40,13 @@ export function conflitoDeConcorrencia(erro: unknown) {
  * Executa uma transação interativa, repetindo-a (até 3 vezes) quando o banco a aborta por
  * conflito com outra gravação simultânea. Na repetição, as verificações enxergam o estado novo.
  */
-export async function emTransacao<T>(operacao: (tx: Prisma.TransactionClient) => Promise<T>, tentativas = 3): Promise<T> {
+export async function emTransacao<T>(
+  operacao: (tx: Prisma.TransactionClient) => Promise<T>,
+  { tentativas = 3, tempoLimite }: { tentativas?: number; /** ms; o padrão do Prisma é 5 s. */ tempoLimite?: number } = {}
+): Promise<T> {
   for (let tentativa = 1; ; tentativa++) {
     try {
-      return await prisma.$transaction(operacao);
+      return await prisma.$transaction(operacao, tempoLimite ? { timeout: tempoLimite } : undefined);
     } catch (erro) {
       if (tentativa >= tentativas || !conflitoDeConcorrencia(erro)) throw erro;
     }
@@ -70,33 +73,70 @@ export async function travarEntidade(tx: Prisma.TransactionClient, entidadeId: b
   return linhas.length > 0;
 }
 
+type CampoVerificado = { id: bigint; chave: string; tipo: string };
+
+/** Caminho JSON do valor de um campo em `registros.dados` (a chave é um UUID vindo do banco). Vai sempre como parâmetro da consulta. */
+export const caminhoDoCampo = (chave: string) => `$."${chave}"`;
+
 /**
  * Quantos registros têm valor em cada campo da entidade, pelo ID do campo — inclusive
  * campos ocultos. Campos simples: chave presente em `registros.dados`. Relacionamentos:
  * vínculos em `registros_relacionamentos`.
+ *
+ * Os campos simples são contados numa única passada pelos registros, com `JSON_EXISTS`
+ * (bem mais barato que listar as chaves de cada registro com `JSON_KEYS`). Ainda percorre
+ * todos os registros da entidade: use só onde a contagem é exibida. Para decidir se algo
+ * pode mudar, use {@link camposComValores}.
  */
 export async function valoresPorCampo(db: Banco, entidadeId: bigint): Promise<Map<bigint, number>> {
-  const [campos, chavesUsadas] = await Promise.all([
-    db.campos_entidade.findMany({ where: { Entidade_id: entidadeId }, select: { id: true, chave: true, tipo: true } }),
-    db.$queryRaw<{ chave: string; total: bigint }[]>`
-      SELECT k.chave, COUNT(*) AS total
-      FROM registros r,
-           JSON_TABLE(JSON_KEYS(r.dados), '$[*]' COLUMNS (chave VARCHAR(100) PATH '$')) AS k
-      WHERE r.Entidade_id = ${entidadeId}
-      GROUP BY k.chave`,
+  const campos = await db.campos_entidade.findMany({ where: { Entidade_id: entidadeId }, select: { id: true, chave: true, tipo: true } });
+  const simples = campos.filter((campo) => campo.tipo !== 'relacionamento');
+  const relacionamentos = campos.filter((campo) => campo.tipo === 'relacionamento');
+
+  const [somas, vinculos] = await Promise.all([
+    simples.length
+      ? db.$queryRaw<Record<string, unknown>[]>`
+          SELECT ${Prisma.join(simples.map((campo, i) => Prisma.sql`SUM(JSON_EXISTS(dados, ${caminhoDoCampo(campo.chave)})) AS ${Prisma.raw(`c${i}`)}`))}
+          FROM registros
+          WHERE Entidade_id = ${entidadeId}`
+      : [],
+    relacionamentos.length
+      ? db.registros_relacionamentos.groupBy({
+          by: ['Campo_entidade_id'],
+          where: { Campo_entidade_id: { in: relacionamentos.map((campo) => campo.id) } },
+          _count: { _all: true },
+        })
+      : [],
   ]);
-  const vinculos = await db.registros_relacionamentos.groupBy({
-    by: ['Campo_entidade_id'],
-    where: { Campo_entidade_id: { in: campos.filter((campo) => campo.tipo === 'relacionamento').map((campo) => campo.id) } },
-    _count: { _all: true },
+
+  const totais = new Map<bigint, number>(campos.map((campo) => [campo.id, 0]));
+
+  // SUM volta como DECIMAL (ou NULL sem registros); String() cobre número, bigint e Decimal.
+  simples.forEach((campo, i) => totais.set(campo.id, Number(String(somas[0]?.[`c${i}`] ?? 0))));
+  for (const linha of vinculos) totais.set(linha.Campo_entidade_id, linha._count._all);
+
+  return totais;
+}
+
+/**
+ * Quais destes campos têm pelo menos um valor (campos simples) ou vínculo (relacionamentos).
+ * Cada verificação para no primeiro registro encontrado, então é rápida mesmo em entidades
+ * grandes — importante porque roda com a entidade travada.
+ */
+export async function camposComValores(db: Banco, entidadeId: bigint, campos: CampoVerificado[]): Promise<Set<bigint>> {
+  if (!campos.length) return new Set();
+
+  const verificacoes = campos.map((campo, i) => {
+    const consulta =
+      campo.tipo === 'relacionamento'
+        ? Prisma.sql`SELECT 1 FROM registros_relacionamentos WHERE Campo_entidade_id = ${campo.id}`
+        : Prisma.sql`SELECT 1 FROM registros WHERE Entidade_id = ${entidadeId} AND JSON_EXISTS(dados, ${caminhoDoCampo(campo.chave)})`;
+
+    return Prisma.sql`EXISTS(${consulta}) AS ${Prisma.raw(`c${i}`)}`;
   });
+  const [linha] = await db.$queryRaw<Record<string, unknown>[]>`SELECT ${Prisma.join(verificacoes)}`;
 
-  const totalPorChave = new Map(chavesUsadas.map((linha) => [linha.chave, Number(linha.total)]));
-  const totalPorVinculo = new Map(vinculos.map((linha) => [linha.Campo_entidade_id, linha._count._all]));
-
-  return new Map(
-    campos.map((campo) => [campo.id, campo.tipo === 'relacionamento' ? (totalPorVinculo.get(campo.id) ?? 0) : (totalPorChave.get(campo.chave) ?? 0)])
-  );
+  return new Set(campos.filter((_, i) => Number(linha[`c${i}`]) === 1).map((campo) => campo.id));
 }
 
 export type Referencia = { entidade: string; total: number };

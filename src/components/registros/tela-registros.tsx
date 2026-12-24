@@ -1,21 +1,36 @@
 'use client';
 
 import { criarRegistro, editarRegistro, excluirRegistro, type ResultadoRegistro } from '@/app/actions/registros';
-import type { CampoPreenchimento, ColunaTabela, LayoutPreenchimento, Opcao, RegistroTabela, RelacionamentoTabela } from '@/components/registros/tipos';
+import { FiltrosRegistros } from '@/components/registros/filtros-registros';
+import { FormatacaoColunas } from '@/components/registros/formatacao-colunas';
+import { PesquisaRegistros } from '@/components/registros/pesquisa-registros';
+import { TabelaRegistros } from '@/components/registros/tabela-registros';
+import type { CampoPreenchimento, ColunaTabela, InfoLote, LayoutPreenchimento, RegistroTabela } from '@/components/registros/tipos';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
-import type { TipoCampo } from '@/lib/schemas/entidades';
+import { filtrosPadrao, mesmosFiltros, PARAMETRO_FILTROS, type Filtros } from '@/lib/schemas/filtros';
+import type { RegraFormatacao } from '@/lib/schemas/formatacao';
 import { CLASSES_LARGURA } from '@/lib/schemas/formularios';
 import { errosPorCampo, montarSchemaRegistro, valorParaEntrada, type ValorEntrada, type ValoresEntrada } from '@/lib/schemas/registros';
 import { cn } from '@/lib/utils_shadcn';
-import { ChevronLeftIcon, ChevronRightIcon, LoaderCircle, PencilIcon, PencilRulerIcon, PlusIcon, Trash2Icon, XIcon } from 'lucide-react';
+import {
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  DatabaseIcon,
+  LoaderCircle,
+  PencilIcon,
+  PencilRulerIcon,
+  PlusIcon,
+  SearchIcon,
+  Trash2Icon,
+  XIcon,
+} from 'lucide-react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useMemo, useRef, useState, useTransition } from 'react';
 import { toast } from 'sonner';
 
@@ -26,13 +41,16 @@ type Props = {
   podeEditar: boolean;
   layouts: LayoutPreenchimento[];
   layoutInicial: string | null;
+  /** Campos visíveis da entidade, na ordem definida pelo dono. */
   colunas: ColunaTabela[];
+  /** Lote carregado do banco (a tabela pagina dentro dele). */
   registros: RegistroTabela[];
-  /** Opções dos campos de relacionamento, pelo ID da entidade de destino. */
-  opcoes: Record<string, Opcao[]>;
-  pagina: number;
-  totalPaginas: number;
-  total: number;
+  lote: InfoLote;
+  /** Filtros aplicados, já conferidos pelo servidor. */
+  filtros: Filtros;
+  /** Nomes dos registros escolhidos nos filtros "é um de", por ID. */
+  rotulosFiltro: Record<string, string>;
+  regras: RegraFormatacao[];
 };
 
 const chaveLayout = (layout: LayoutPreenchimento) => layout.id ?? 'padrao';
@@ -57,7 +75,7 @@ function nomeDoRegistro(colunas: ColunaTabela[], registro: RegistroTabela) {
 }
 
 /**
- * Tela de dados da entidade: formulário de preenchimento + tabela paginada.
+ * Tela de dados da entidade: formulário de preenchimento, filtros e tabela.
  * Clicar numa linha da tabela coloca o formulário em modo de edição daquele registro.
  */
 export function TelaRegistros({
@@ -69,18 +87,48 @@ export function TelaRegistros({
   layoutInicial,
   colunas,
   registros,
-  opcoes,
-  pagina,
-  totalPaginas,
-  total,
+  lote,
+  filtros,
+  rotulosFiltro,
+  regras,
 }: Props) {
   // Sem permissão de edição não há layouts (só a tabela é exibida).
   const [layoutId, setLayoutId] = useState(() => layouts.find((layout) => layout.id === layoutInicial)?.id ?? (layouts[0] ? chaveLayout(layouts[0]) : null));
   const [emEdicao, setEmEdicao] = useState<RegistroTabela | null>(null);
   const [valores, setValores] = useState<ValoresEntrada>(() => valoresVazios(colunas));
   const [erros, setErros] = useState<Record<string, string>>({});
+  /** Nome exibido do registro escolhido em cada campo de relacionamento, pela chave. */
+  const [rotulos, setRotulos] = useState<Record<string, string>>({});
   const [salvando, startTransition] = useTransition();
+  const [consultando, startConsulta] = useTransition();
   const formularioRef = useRef<HTMLFormElement>(null);
+  const router = useRouter();
+  const caminho = usePathname();
+  const parametros = useSearchParams();
+
+  /**
+   * Muda a consulta pela URL (o servidor aplica os filtros no banco). Mudar os filtros volta
+   * ao primeiro lote e à trava de ~1 MB.
+   */
+  function consultar(mudanca: { filtros?: Filtros; lote?: number; tudo?: boolean }) {
+    const novos = new URLSearchParams(parametros.toString());
+    const definir = (nome: string, valor: string | null) => (valor === null ? novos.delete(nome) : novos.set(nome, valor));
+
+    if (mudanca.filtros) {
+      definir(PARAMETRO_FILTROS, mesmosFiltros(mudanca.filtros, filtrosPadrao()) ? null : JSON.stringify(mudanca.filtros));
+      definir('lote', null);
+      definir('tudo', null);
+    }
+    if (mudanca.lote !== undefined) definir('lote', mudanca.lote > 1 ? String(mudanca.lote) : null);
+    if (mudanca.tudo !== undefined) {
+      definir('tudo', mudanca.tudo ? '1' : null);
+      definir('lote', null);
+    }
+
+    const busca = novos.toString();
+
+    startConsulta(() => router.push(busca ? `${caminho}?${busca}` : caminho, { scroll: false }));
+  }
 
   const layout = layouts.find((item) => chaveLayout(item) === layoutId) ?? layouts[0] ?? null;
   const mostrarFormulario = podeEditar && !!layout;
@@ -108,6 +156,7 @@ export function TelaRegistros({
 
     setEmEdicao(registro);
     setValores(valoresDoRegistro(colunas, registro));
+    setRotulos(Object.fromEntries(Object.entries(registro.relacionamentos).map(([chave, relacionado]) => [chave, relacionado.rotulo])));
     setErros({});
 
     // Com o formulário acima da tabela, rola até ele para mostrar que entrou em edição.
@@ -119,6 +168,7 @@ export function TelaRegistros({
   function cancelarEdicao() {
     setEmEdicao(null);
     setValores(valoresVazios(colunas));
+    setRotulos({});
     setErros({});
   }
 
@@ -245,10 +295,12 @@ export function TelaRegistros({
                     campo={campo}
                     valor={valores[campo.chave] ?? (campo.tipo === 'booleano' ? false : '')}
                     erro={erros[campo.chave]}
-                    opcoes={campo.destinoId ? (opcoes[campo.destinoId] ?? []) : []}
-                    rotuloAtual={emEdicao?.relacionamentos[campo.chave]}
+                    rotulo={rotulos[campo.chave]}
                     desabilitado={salvando}
-                    aoAlterar={(valor) => alterarValor(campo.chave, valor)}
+                    aoAlterar={(valor, rotulo) => {
+                      alterarValor(campo.chave, valor);
+                      if (campo.tipo === 'relacionamento') setRotulos((atuais) => ({ ...atuais, [campo.chave]: rotulo ?? '' }));
+                    }}
                   />
                 ))}
               </div>
@@ -280,15 +332,59 @@ export function TelaRegistros({
         </form>
       )}
 
-      <TabelaRegistros
-        colunas={colunasDaTabela}
-        registros={registros}
-        selecionado={emEdicao?.id ?? null}
-        aoSelecionar={mostrarFormulario ? editar : undefined}
-        pagina={pagina}
-        totalPaginas={totalPaginas}
-        total={total}
-      />
+      <div className="grid gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-semibold">Registros</h2>
+          {dono && <FormatacaoColunas entidadeId={entidadeId} colunas={colunas} regras={regras} />}
+        </div>
+
+        <FiltrosRegistros
+          key={JSON.stringify(filtros)}
+          colunas={colunas}
+          aplicados={filtros}
+          rotulos={rotulosFiltro}
+          aplicando={consultando}
+          aoAplicar={(novos) => consultar({ filtros: novos })}
+        />
+
+        <AvisoLote lote={lote} carregados={registros.length} consultando={consultando} aoConsultar={consultar} />
+
+        {registros.length ? (
+          <TabelaRegistros
+            // Nova consulta (filtros ou lote) volta à primeira página.
+            key={`${JSON.stringify(filtros)}|${lote.lote}|${lote.tudo}`}
+            entidadeId={entidadeId}
+            colunas={colunasDaTabela}
+            registros={registros}
+            regras={regras}
+            selecionado={emEdicao?.id ?? null}
+            aoSelecionar={mostrarFormulario ? editar : undefined}
+            carregando={consultando}
+            filtros={filtros}
+            totalFiltrado={lote.total}
+            podeExcluir={podeEditar}
+            aoExcluirEmMassa={cancelarEdicao}
+          />
+        ) : (
+          <div className="text-muted-foreground flex min-h-40 flex-col items-center justify-center gap-2 rounded-xl border border-dashed p-8 text-center text-sm">
+            {lote.totalEntidade ? (
+              <>
+                <p className="text-foreground font-medium">Nenhum registro encontrado com estes filtros</p>
+                {filtros.periodo && (
+                  <Button variant="outline" size="sm" onClick={() => consultar({ filtros: { ...filtros, periodo: null } })} disabled={consultando}>
+                    Ver todo o período
+                  </Button>
+                )}
+              </>
+            ) : (
+              <>
+                <p className="text-foreground font-medium">Nenhum registro ainda</p>
+                <p>{mostrarFormulario ? 'Preencha o formulário para cadastrar o primeiro.' : 'Os registros cadastrados aparecerão aqui.'}</p>
+              </>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -297,19 +393,19 @@ function CampoEntrada({
   campo,
   valor,
   erro,
-  opcoes,
-  rotuloAtual,
+  rotulo,
   desabilitado,
   aoAlterar,
 }: {
   campo: CampoPreenchimento;
   valor: ValorEntrada;
   erro?: string;
-  opcoes: Opcao[];
-  rotuloAtual?: RelacionamentoTabela;
+  /** Nome do registro escolhido (campos de relacionamento). */
+  rotulo?: string;
   desabilitado: boolean;
-  aoAlterar: (valor: ValorEntrada) => void;
+  aoAlterar: (valor: ValorEntrada, rotulo?: string) => void;
 }) {
+  const [pesquisando, setPesquisando] = useState(false);
   const id = `campo-${campo.campoId}`;
   const idAjuda = `${id}-ajuda`;
   const comum = {
@@ -344,37 +440,36 @@ function CampoEntrada({
             <span className="min-w-0 wrap-break-word">{campo.placeholder || 'Sim'}</span>
           </label>
         );
-      case 'relacionamento': {
-        // O registro atual pode não estar na lista (além do limite de opções).
-        const itens = [...opcoes];
-
-        if (valor && !itens.some((opcao) => opcao.value === valor))
-          itens.unshift({ value: valor as string, label: rotuloAtual?.rotulo ?? `Registro #${valor}` });
-
+      case 'relacionamento':
+        // Janela de pesquisa (paginada no banco) em vez de lista: funciona com qualquer quantidade de registros.
         return (
-          <Select items={itens} value={(valor as string) || null} onValueChange={(novo) => aoAlterar((novo as string | null) ?? '')} disabled={desabilitado}>
-            <SelectTrigger {...comum} className="w-full min-w-0">
-              <SelectValue placeholder={campo.placeholder || `Selecione ${campo.destinoNome ?? 'um registro'}...`} />
-            </SelectTrigger>
-            <SelectContent>
-              {!campo.obrigatorio && valor && (
-                <SelectItem value={null} className="text-muted-foreground">
-                  Nenhum
-                </SelectItem>
-              )}
-              {itens.length ? (
-                itens.map((opcao) => (
-                  <SelectItem key={opcao.value} value={opcao.value}>
-                    {opcao.label}
-                  </SelectItem>
-                ))
-              ) : (
-                <p className="text-muted-foreground px-2 py-1.5 text-sm">Nenhum registro em {campo.destinoNome ?? 'destino'} ainda.</p>
-              )}
-            </SelectContent>
-          </Select>
+          <div className="flex min-w-0 gap-1">
+            <Button
+              {...comum}
+              type="button"
+              variant="outline"
+              onClick={() => setPesquisando(true)}
+              className="min-w-0 flex-1 justify-start font-normal"
+              aria-haspopup="dialog">
+              <SearchIcon className="text-muted-foreground" />
+              <span className={cn('truncate', !valor && 'text-muted-foreground')}>
+                {valor ? rotulo || `Registro #${valor}` : campo.placeholder || `Escolher ${campo.destinoNome ?? 'registro'}...`}
+              </span>
+            </Button>
+            {valor && !campo.obrigatorio && (
+              <Button type="button" variant="ghost" size="icon" onClick={() => aoAlterar('')} disabled={desabilitado} aria-label={`Limpar ${campo.rotulo}`}>
+                <XIcon />
+              </Button>
+            )}
+            <PesquisaRegistros
+              aberto={pesquisando}
+              aoFechar={() => setPesquisando(false)}
+              chave={campo.chave}
+              titulo={`Escolher ${campo.destinoNome ?? 'registro'}`}
+              aoEscolher={([escolhido]) => escolhido && aoAlterar(escolhido.id, escolhido.rotulo)}
+            />
+          </div>
         );
-      }
       default:
         return (
           <Input {...comum} type="text" value={valor as string} onChange={(e) => aoAlterar(e.target.value)} placeholder={campo.placeholder} maxLength={255} />
@@ -400,142 +495,67 @@ function CampoEntrada({
   );
 }
 
-const formatoNumero = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 10 });
-
-function formatarCelula(tipo: TipoCampo, valor: unknown): React.ReactNode {
-  if (valor === null || valor === undefined || valor === '') return <span className="text-muted-foreground">—</span>;
-
-  switch (tipo) {
-    case 'numero':
-      return typeof valor === 'number' ? formatoNumero.format(valor) : String(valor);
-    case 'data': {
-      const [ano, mes, dia] = String(valor).split('-');
-
-      return dia ? `${dia}/${mes}/${ano}` : String(valor);
-    }
-    case 'booleano':
-      return valor === true ? 'Sim' : 'Não';
-    default:
-      return String(valor);
-  }
-}
-
-function TabelaRegistros({
-  colunas,
-  registros,
-  selecionado,
-  aoSelecionar,
-  pagina,
-  totalPaginas,
-  total,
+/**
+ * Aviso quando os registros filtrados passam da trava de ~1 MB por carga: navegar entre os
+ * lotes (paginação no banco) ou carregar tudo de uma vez.
+ */
+function AvisoLote({
+  lote,
+  carregados,
+  consultando,
+  aoConsultar,
 }: {
-  colunas: ColunaTabela[];
-  registros: RegistroTabela[];
-  selecionado: string | null;
-  aoSelecionar?: (registro: RegistroTabela) => void;
-  pagina: number;
-  totalPaginas: number;
-  total: number;
+  lote: InfoLote;
+  carregados: number;
+  consultando: boolean;
+  aoConsultar: (mudanca: { lote?: number; tudo?: boolean }) => void;
 }) {
-  const caminho = usePathname();
+  const tamanho = (bytes: number) =>
+    `${(bytes / 1_000_000).toLocaleString('pt-BR', { maximumFractionDigits: 1, minimumFractionDigits: bytes < 1e7 ? 1 : 0 })} MB`;
 
-  if (!total)
+  if (lote.tudo && lote.bytes > 1_000_000)
     return (
-      <div className="text-muted-foreground flex min-h-40 flex-col items-center justify-center gap-1 rounded-xl border border-dashed p-8 text-center text-sm">
-        <p className="text-foreground font-medium">Nenhum registro ainda</p>
-        <p>{aoSelecionar ? 'Preencha o formulário para cadastrar o primeiro.' : 'Os registros cadastrados aparecerão aqui.'}</p>
-      </div>
-    );
-
-  return (
-    <section className="grid min-w-0 gap-2" aria-label="Registros">
-      {aoSelecionar && <p className="text-muted-foreground text-xs">Clique em uma linha para editar o registro.</p>}
-
-      <div className="rounded-xl border">
-        <Table>
-          <TableHeader>
-            <TableRow>
-              {colunas.map((coluna) => (
-                <TableHead key={coluna.chave} className={cn(coluna.tipo === 'numero' && 'text-right')}>
-                  {coluna.nome}
-                </TableHead>
-              ))}
-              <TableHead className="text-right">Atualizado em</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {registros.map((registro) => {
-              const ativo = registro.id === selecionado;
-
-              return (
-                <TableRow
-                  key={registro.id}
-                  data-state={ativo ? 'selected' : undefined}
-                  aria-selected={aoSelecionar ? ativo : undefined}
-                  tabIndex={aoSelecionar ? 0 : undefined}
-                  onClick={aoSelecionar && (() => aoSelecionar(registro))}
-                  onKeyDown={(e) => {
-                    if (!aoSelecionar || (e.key !== 'Enter' && e.key !== ' ')) return;
-
-                    e.preventDefault();
-                    aoSelecionar(registro);
-                  }}
-                  className={cn(
-                    aoSelecionar && 'focus-visible:bg-muted/50 cursor-pointer outline-none',
-                    ativo && 'bg-primary/5! shadow-[inset_3px_0_0_var(--color-primary)]'
-                  )}>
-                  {colunas.map((coluna) => {
-                    const relacionado = registro.relacionamentos[coluna.chave];
-
-                    return (
-                      <TableCell key={coluna.chave} className={cn('max-w-64 truncate', coluna.tipo === 'numero' && 'text-right tabular-nums')}>
-                        {coluna.tipo === 'relacionamento'
-                          ? (relacionado?.rotulo ?? formatarCelula(coluna.tipo, null))
-                          : formatarCelula(coluna.tipo, registro.valores[coluna.chave])}
-                      </TableCell>
-                    );
-                  })}
-                  <TableCell className="text-muted-foreground text-right tabular-nums">{registro.atualizadoEm}</TableCell>
-                </TableRow>
-              );
-            })}
-          </TableBody>
-        </Table>
-      </div>
-
-      <nav className="text-muted-foreground flex items-center justify-between gap-2 text-sm" aria-label="Paginação">
+      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-100">
+        <DatabaseIcon className="size-4 shrink-0" />
         <span>
-          {total} {total === 1 ? 'registro' : 'registros'}
-          {totalPaginas > 1 && ` · página ${pagina} de ${totalPaginas}`}
+          Todos os {lote.total.toLocaleString('pt-BR')} registros carregados (≈ {tamanho(lote.bytes)}).
         </span>
-        {totalPaginas > 1 && (
-          <div className="flex gap-1">
-            <LinkPagina href={`${caminho}?pagina=${pagina - 1}`} desabilitado={pagina <= 1} rotulo="Página anterior">
-              <ChevronLeftIcon />
-            </LinkPagina>
-            <LinkPagina href={`${caminho}?pagina=${pagina + 1}`} desabilitado={pagina >= totalPaginas} rotulo="Próxima página">
-              <ChevronRightIcon />
-            </LinkPagina>
-          </div>
-        )}
-      </nav>
-    </section>
-  );
-}
-
-function LinkPagina({ href, desabilitado, rotulo, children }: { href: string; desabilitado: boolean; rotulo: string; children: React.ReactNode }) {
-  const classes = buttonVariants({ variant: 'outline', size: 'icon-sm' });
-
-  if (desabilitado)
-    return (
-      <span className={cn(classes, 'pointer-events-none opacity-50')} aria-disabled aria-label={rotulo}>
-        {children}
-      </span>
+        <Button variant="outline" size="sm" className="ml-auto" onClick={() => aoConsultar({ tudo: false })} disabled={consultando}>
+          Voltar ao limite de 1 MB
+        </Button>
+      </div>
     );
 
+  if (lote.totalLotes <= 1) return null;
+
   return (
-    <Link href={href} className={classes} aria-label={rotulo} scroll={false}>
-      {children}
-    </Link>
+    <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-sm">
+      <DatabaseIcon className="text-muted-foreground size-4 shrink-0" />
+      <span>
+        Lote {lote.lote} de {lote.totalLotes}: {carregados.toLocaleString('pt-BR')} de {lote.total.toLocaleString('pt-BR')} registros (até ~1 MB por carga, os
+        mais recentes primeiro).
+      </span>
+      <div className="ml-auto flex flex-wrap items-center gap-1">
+        <Button variant="outline" size="sm" onClick={() => aoConsultar({ lote: lote.lote - 1 })} disabled={consultando || lote.lote <= 1}>
+          <ChevronLeftIcon />
+          Mais recentes
+        </Button>
+        <Button variant="outline" size="sm" onClick={() => aoConsultar({ lote: lote.lote + 1 })} disabled={consultando || lote.lote >= lote.totalLotes}>
+          Mais antigos
+          <ChevronRightIcon />
+        </Button>
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={consultando}
+          onClick={() =>
+            window.confirm(
+              `Carregar todos os ${lote.total.toLocaleString('pt-BR')} registros (≈ ${tamanho(lote.bytes)})? Pode demorar e deixar a tela mais lenta.`
+            ) && aoConsultar({ tudo: true })
+          }>
+          Carregar todos (≈ {tamanho(lote.bytes)})
+        </Button>
+      </div>
+    </div>
   );
 }

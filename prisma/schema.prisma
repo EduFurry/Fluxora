@@ -31,6 +31,7 @@ model campos_entidade {
   entidade_destino          entidades?                  @relation("campos_entidade_Entidade_destino_idToentidades", fields: [Entidade_destino_id], references: [id], onDelete: Restrict, map: "fk_campos_entidade_destino")
   campos_formulario         campos_formulario[]
   registros_relacionamentos registros_relacionamentos[]
+  regras_formatacao         regras_formatacao[]
 
   @@index([Entidade_destino_id], map: "idx_campos_entidade_destino")
   @@index([Entidade_id, ordem], map: "idx_campos_entidade_ordem")
@@ -141,6 +142,8 @@ model registros {
   @@index([Usuario_atualizador_id], map: "idx_registros_atualizador")
   @@index([Usuario_criador_id], map: "idx_registros_criador")
   @@index([Entidade_id, id], map: "idx_registros_entidade")
+  /// Filtro padrão da tela de registros: período pela data de cadastro.
+  @@index([Entidade_id, criado_em], map: "idx_registros_entidade_criado")
 }
 
 model registros_relacionamentos {
@@ -225,4 +228,25 @@ model compartilhamentos_formulario {
 
   @@unique([Formulario_id, Usuario_id], map: "uk_compartilhamentos_formulario")
   @@index([Usuario_id], map: "idx_compartilhamentos_formulario_usuario")
+}
+
+/// Formatação condicional de uma coluna (como no Excel): definida pelo dono da entidade,
+/// vale para todos que veem os registros. Na mesma coluna, vale a primeira regra (por `ordem`)
+/// que o valor satisfizer. Apresentação, não definição: sai junto quando o campo é ocultado.
+model regras_formatacao {
+  id                BigInt          @id @default(autoincrement())
+  Campo_entidade_id BigInt
+  /// Condição, conforme o tipo do campo (ex.: maior, entre, contem, antes_de_hoje, vazio).
+  operador          String          @db.VarChar(30)
+  valor             String?         @db.VarChar(255)
+  /// Segundo valor, só na condição "entre".
+  valor2            String?         @db.VarChar(255)
+  /// Cor de destaque, de uma paleta fixa (ex.: vermelho, verde).
+  cor               String          @db.VarChar(20)
+  negrito           Boolean         @default(false)
+  ordem             Int             @default(0)
+  criado_em         DateTime        @default(now()) @db.DateTime(3)
+  campos_entidade   campos_entidade @relation(fields: [Campo_entidade_id], references: [id], onDelete: Cascade, map: "fk_regras_formatacao_campo")
+
+  @@index([Campo_entidade_id, ordem], map: "idx_regras_formatacao_campo")
 }

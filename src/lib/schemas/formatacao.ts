@@ -1,0 +1,243 @@
+import type { TipoCampo } from '@/lib/schemas/entidades';
+import { dataValida, lerNumero } from '@/lib/schemas/registros';
+import { z } from 'zod';
+
+/**
+ * Formatação condicional de colunas, como no Excel: "se o valor for maior que 1000, pinte de
+ * vermelho". O dono da entidade define; vale para todos. Na mesma coluna vale a primeira regra
+ * satisfeita, na ordem da lista.
+ */
+
+export const CORES_FORMATACAO = ['vermelho', 'laranja', 'amarelo', 'verde', 'azul', 'roxo', 'cinza'] as const;
+
+export type CorFormatacao = (typeof CORES_FORMATACAO)[number];
+
+export const ROTULOS_COR: Record<CorFormatacao, string> = {
+  vermelho: 'Vermelho',
+  laranja: 'Laranja',
+  amarelo: 'Amarelo',
+  verde: 'Verde',
+  azul: 'Azul',
+  roxo: 'Roxo',
+  cinza: 'Cinza',
+};
+
+/** Fundo + texto de cada cor (escritas por extenso para o Tailwind encontrá-las). */
+export const CLASSES_COR: Record<CorFormatacao, string> = {
+  vermelho: 'bg-red-100 text-red-900 dark:bg-red-950/70 dark:text-red-200',
+  laranja: 'bg-orange-100 text-orange-900 dark:bg-orange-950/70 dark:text-orange-200',
+  amarelo: 'bg-yellow-100 text-yellow-900 dark:bg-yellow-950/70 dark:text-yellow-200',
+  verde: 'bg-green-100 text-green-900 dark:bg-green-950/70 dark:text-green-200',
+  azul: 'bg-blue-100 text-blue-900 dark:bg-blue-950/70 dark:text-blue-200',
+  roxo: 'bg-purple-100 text-purple-900 dark:bg-purple-950/70 dark:text-purple-200',
+  cinza: 'bg-zinc-200 text-zinc-800 dark:bg-zinc-800 dark:text-zinc-200',
+};
+
+/** As mesmas cores (tema claro) para a exportação em Excel: fundo e texto, em RGB. */
+export const CORES_EXCEL: Record<CorFormatacao, { fundo: string; texto: string }> = {
+  vermelho: { fundo: 'FEE2E2', texto: '7F1D1D' },
+  laranja: { fundo: 'FFEDD5', texto: '7C2D12' },
+  amarelo: { fundo: 'FEF9C3', texto: '713F12' },
+  verde: { fundo: 'DCFCE7', texto: '14532D' },
+  azul: { fundo: 'DBEAFE', texto: '1E3A8A' },
+  roxo: { fundo: 'F3E8FF', texto: '581C87' },
+  cinza: { fundo: 'E4E4E7', texto: '27272A' },
+};
+
+export const OPERADORES_FORMATACAO = [
+  'maior',
+  'maior_igual',
+  'menor',
+  'menor_igual',
+  'igual',
+  'diferente',
+  'entre',
+  'contem',
+  'nao_contem',
+  'comeca_com',
+  'antes',
+  'depois',
+  'antes_de_hoje',
+  'hoje',
+  'sim',
+  'nao',
+  'vazio',
+  'preenchido',
+] as const;
+
+export type OperadorFormatacao = (typeof OPERADORES_FORMATACAO)[number];
+
+export const ROTULOS_OPERADOR_FORMATACAO: Record<OperadorFormatacao, string> = {
+  maior: 'maior que',
+  maior_igual: 'maior ou igual a',
+  menor: 'menor que',
+  menor_igual: 'menor ou igual a',
+  igual: 'igual a',
+  diferente: 'diferente de',
+  entre: 'entre',
+  contem: 'contém',
+  nao_contem: 'não contém',
+  comeca_com: 'começa com',
+  antes: 'antes de',
+  depois: 'depois de',
+  antes_de_hoje: 'antes de hoje (vencido)',
+  hoje: 'é hoje',
+  sim: 'é Sim',
+  nao: 'é Não',
+  vazio: 'está vazio',
+  preenchido: 'está preenchido',
+};
+
+export const OPERADORES_FORMATACAO_POR_TIPO: Record<TipoCampo, OperadorFormatacao[]> = {
+  numero: ['maior', 'maior_igual', 'menor', 'menor_igual', 'igual', 'diferente', 'entre', 'vazio', 'preenchido'],
+  data: ['antes', 'depois', 'igual', 'entre', 'antes_de_hoje', 'hoje', 'vazio', 'preenchido'],
+  texto: ['contem', 'nao_contem', 'igual', 'comeca_com', 'vazio', 'preenchido'],
+  texto_longo: ['contem', 'nao_contem', 'vazio', 'preenchido'],
+  booleano: ['sim', 'nao'],
+  // Nos relacionamentos a regra olha o nome exibido do registro escolhido.
+  relacionamento: ['contem', 'nao_contem', 'igual', 'comeca_com', 'vazio', 'preenchido'],
+};
+
+const SEM_VALOR: OperadorFormatacao[] = ['antes_de_hoje', 'hoje', 'sim', 'nao', 'vazio', 'preenchido'];
+
+/** Quantos valores a condição pede: 0, 1 ou 2 ("entre"). */
+export const valoresDoOperador = (operador: OperadorFormatacao) => (operador === 'entre' ? 2 : SEM_VALOR.includes(operador) ? 0 : 1);
+
+export const MAXIMO_REGRAS = 100;
+
+export const regraFormatacaoSchema = z.object({
+  chave: z.string().max(36),
+  operador: z.enum(OPERADORES_FORMATACAO, 'Condição inválida.'),
+  valor: z.string().trim().max(255, 'Valor muito longo (máx. 255).').nullish(),
+  valor2: z.string().trim().max(255, 'Valor muito longo (máx. 255).').nullish(),
+  cor: z.enum(CORES_FORMATACAO, 'Cor inválida.'),
+  negrito: z.boolean(),
+});
+
+export type RegraFormatacao = z.infer<typeof regraFormatacaoSchema>;
+
+export const regrasFormatacaoSchema = z.array(regraFormatacaoSchema).max(MAXIMO_REGRAS, `Máximo de ${MAXIMO_REGRAS} regras.`);
+
+/**
+ * Confere os valores da regra para o tipo da coluna e devolve a regra normalizada
+ * (números com ponto, sem valores sobrando), ou a mensagem do problema.
+ */
+export function normalizarRegra(regra: RegraFormatacao, tipo: TipoCampo, coluna: string): { regra: RegraFormatacao } | { erro: string } {
+  if (!OPERADORES_FORMATACAO_POR_TIPO[tipo].includes(regra.operador)) return { erro: `A condição escolhida não vale para a coluna "${coluna}".` };
+
+  const quantos = valoresDoOperador(regra.operador);
+  const brutos = [regra.valor, regra.valor2].slice(0, quantos).map((valor) => valor?.trim() ?? '');
+  const normalizados: string[] = [];
+
+  for (const bruto of brutos) {
+    if (!bruto) return { erro: `Preencha o valor da regra da coluna "${coluna}".` };
+
+    if (tipo === 'numero') {
+      const numero = lerNumero(bruto);
+
+      if (numero === null) return { erro: `Na coluna "${coluna}", "${bruto}" não é um número.` };
+      normalizados.push(String(numero));
+    } else if (tipo === 'data') {
+      if (!dataValida(bruto)) return { erro: `Na coluna "${coluna}", "${bruto}" não é uma data válida.` };
+      normalizados.push(bruto);
+    } else normalizados.push(bruto);
+  }
+
+  return { regra: { ...regra, valor: normalizados[0] ?? null, valor2: normalizados[1] ?? null } };
+}
+
+/** Texto para comparar sem diferenciar maiúsculas nem acentos. */
+const comparavel = (texto: string) =>
+  texto
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
+/**
+ * A regra vale para este valor? `valor` é o conteúdo da célula (o nome exibido, nos
+ * relacionamentos); `hojeTexto` é a data de hoje em `AAAA-MM-DD`.
+ */
+export function regraSatisfeita(regra: RegraFormatacao, tipo: TipoCampo, valor: unknown, hojeTexto: string): boolean {
+  const vazio = valor === null || valor === undefined || valor === '';
+
+  if (regra.operador === 'vazio') return vazio;
+  if (regra.operador === 'preenchido') return !vazio;
+  if (regra.operador === 'sim') return valor === true;
+  if (regra.operador === 'nao') return valor === false;
+  if (vazio) return false;
+
+  if (tipo === 'numero') {
+    const numero = typeof valor === 'number' ? valor : lerNumero(String(valor));
+    const [a, b] = [Number(regra.valor), Number(regra.valor2)];
+
+    if (numero === null) return false;
+
+    switch (regra.operador) {
+      case 'maior':
+        return numero > a;
+      case 'maior_igual':
+        return numero >= a;
+      case 'menor':
+        return numero < a;
+      case 'menor_igual':
+        return numero <= a;
+      case 'igual':
+        return numero === a;
+      case 'diferente':
+        return numero !== a;
+      case 'entre':
+        return numero >= Math.min(a, b) && numero <= Math.max(a, b);
+      default:
+        return false;
+    }
+  }
+
+  if (tipo === 'data') {
+    const data = String(valor);
+    const [a, b] = [regra.valor ?? '', regra.valor2 ?? ''];
+
+    switch (regra.operador) {
+      case 'antes':
+        return data < a;
+      case 'depois':
+        return data > a;
+      case 'igual':
+        return data === a;
+      case 'entre':
+        return data >= (a < b ? a : b) && data <= (a < b ? b : a);
+      case 'antes_de_hoje':
+        return data < hojeTexto;
+      case 'hoje':
+        return data === hojeTexto;
+      default:
+        return false;
+    }
+  }
+
+  const texto = comparavel(String(valor));
+  const alvo = comparavel(regra.valor ?? '');
+
+  switch (regra.operador) {
+    case 'contem':
+      return texto.includes(alvo);
+    case 'nao_contem':
+      return !texto.includes(alvo);
+    case 'igual':
+      return texto === alvo;
+    case 'comeca_com':
+      return texto.startsWith(alvo);
+    default:
+      return false;
+  }
+}
+
+/** Primeira regra satisfeita pela célula, ou `undefined`. */
+export const regraDaCelula = (regras: RegraFormatacao[] | undefined, tipo: TipoCampo, valor: unknown, hojeTexto: string) =>
+  regras?.find((item) => regraSatisfeita(item, tipo, valor, hojeTexto));
+
+/** Classes da primeira regra satisfeita pela célula, ou `undefined`. */
+export function estiloDaCelula(regras: RegraFormatacao[] | undefined, tipo: TipoCampo, valor: unknown, hojeTexto: string) {
+  const regra = regraDaCelula(regras, tipo, valor, hojeTexto);
+
+  return regra ? `${CLASSES_COR[regra.cor]}${regra.negrito ? ' font-semibold' : ''}` : undefined;
+}

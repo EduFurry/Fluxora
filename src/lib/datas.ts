@@ -1,0 +1,79 @@
+/** Fuso da empresa: "hoje", "este mês" e os limites de período são contados nele. */
+export const FUSO = 'America/Sao_Paulo';
+
+const formatoIso = new Intl.DateTimeFormat('en-CA', { timeZone: FUSO, year: 'numeric', month: '2-digit', day: '2-digit' });
+
+/** Data de hoje no fuso da empresa, no formato `AAAA-MM-DD`. */
+export const hoje = (agora = new Date()) => formatoIso.format(agora);
+
+/** Soma (ou subtrai) dias de uma data `AAAA-MM-DD`. */
+export function somarDias(data: string, dias: number) {
+  const base = new Date(`${data}T00:00:00Z`);
+
+  base.setUTCDate(base.getUTCDate() + dias);
+
+  return base.toISOString().slice(0, 10);
+}
+
+/** Primeiro e último dia do mês da data, deslocado `meses` meses. */
+export function mesDe(data: string, meses = 0) {
+  const [ano, mes] = data.split('-').map(Number);
+  const inicio = new Date(Date.UTC(ano, mes - 1 + meses, 1));
+  const fim = new Date(Date.UTC(ano, mes + meses, 0));
+
+  return { de: inicio.toISOString().slice(0, 10), ate: fim.toISOString().slice(0, 10) };
+}
+
+/**
+ * Instante (UTC) em que começa o dia `AAAA-MM-DD` no fuso da empresa — o banco guarda
+ * `criado_em`/`atualizado_em` em UTC.
+ */
+export function inicioDoDiaUtc(data: string) {
+  const meiaNoiteUtc = new Date(`${data}T00:00:00Z`);
+  const nome =
+    new Intl.DateTimeFormat('en-US', { timeZone: FUSO, timeZoneName: 'longOffset' }).formatToParts(meiaNoiteUtc).find((parte) => parte.type === 'timeZoneName')
+      ?.value ?? 'GMT';
+  const [, sinal, horas, minutos] = /GMT([+-])(\d{2}):(\d{2})/.exec(nome) ?? [];
+  const deslocamento = sinal ? (sinal === '-' ? -1 : 1) * (Number(horas) * 60 + Number(minutos)) : 0;
+
+  return new Date(meiaNoiteUtc.getTime() - deslocamento * 60_000);
+}
+
+/**
+ * O mesmo instante "visto" no fuso da empresa, como se fosse UTC: para planilhas, que não têm
+ * fuso (o Excel mostraria a hora UTC).
+ */
+export function horaLocalComoUtc(data: Date) {
+  const partes = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', {
+      timeZone: FUSO,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    })
+      .formatToParts(data)
+      .map((parte) => [parte.type, parte.value])
+  );
+
+  return new Date(Date.UTC(+partes.year, +partes.month - 1, +partes.day, +partes.hour, +partes.minute, +partes.second));
+}
+
+/** `AAAA-MM-DD` → `DD/MM/AAAA`; outros textos voltam como estão. */
+export function formatarDataCurta(data: string) {
+  const [ano, mes, dia] = data.split('-');
+
+  return dia ? `${dia}/${mes}/${ano}` : data;
+}
+
+/** Atalhos de período usados no filtro. `null` = todo o período. */
+export const PERIODOS_RAPIDOS: { id: string; rotulo: string; intervalo: (hoje: string) => { de: string; ate: string } | null }[] = [
+  { id: 'mes', rotulo: 'Este mês', intervalo: (dia) => mesDe(dia) },
+  { id: 'mes-passado', rotulo: 'Mês passado', intervalo: (dia) => mesDe(dia, -1) },
+  { id: '30-dias', rotulo: 'Últimos 30 dias', intervalo: (dia) => ({ de: somarDias(dia, -29), ate: dia }) },
+  { id: 'ano', rotulo: 'Este ano', intervalo: (dia) => ({ de: `${dia.slice(0, 4)}-01-01`, ate: `${dia.slice(0, 4)}-12-31` }) },
+  { id: 'tudo', rotulo: 'Todo o período', intervalo: () => null },
+];

@@ -1,17 +1,11 @@
 import 'server-only';
 
 import type { Prisma } from '@/../prisma/prisma/client';
-import type { CampoPreenchimento, LayoutPreenchimento, Opcao, RegistroTabela } from '@/components/registros/tipos';
-import { formatarDataHora } from '@/lib/helpers';
+import type { CampoPreenchimento, LayoutPreenchimento } from '@/components/registros/tipos';
 import type { Banco } from '@/lib/integridade';
 import { prisma } from '@/lib/prisma';
 import type { TipoCampo } from '@/lib/schemas/entidades';
 import { COLUNAS_GRADE, type Largura } from '@/lib/schemas/formularios';
-
-export const REGISTROS_POR_PAGINA = 20;
-
-/** Máximo de opções carregadas na lista de um campo de relacionamento. */
-const LIMITE_OPCOES = 500;
 
 export type CampoEntidade = {
   id: bigint;
@@ -181,79 +175,9 @@ export async function chavesDeExibicao(entidadeIds: bigint[]): Promise<Map<bigin
   return chaves;
 }
 
-function rotuloDoRegistro(id: bigint, dados: string, chave: string | undefined) {
+/** Nome exibido de um registro: o valor do campo de exibição, ou "Registro #id". */
+export function rotuloDoRegistro(id: bigint, dados: string, chave: string | undefined) {
   const valor = chave ? lerDados(dados)[chave] : null;
 
   return valor === null || valor === undefined || valor === '' ? `Registro #${id}` : String(valor);
-}
-
-/** Opções das listas de relacionamento, por entidade de destino. */
-export async function opcoesDeRelacionamento(destinoIds: bigint[], chaves: Map<bigint, string>): Promise<Record<string, Opcao[]>> {
-  const listas = await Promise.all(
-    destinoIds.map(async (destinoId) => {
-      const registros = await prisma.registros.findMany({
-        where: { Entidade_id: destinoId },
-        orderBy: { id: 'desc' },
-        take: LIMITE_OPCOES,
-        select: { id: true, dados: true },
-      });
-      const opcoes = registros
-        .map((registro) => ({ value: registro.id.toString(), label: rotuloDoRegistro(registro.id, registro.dados, chaves.get(destinoId)) }))
-        .sort((a, b) => a.label.localeCompare(b.label, 'pt-BR', { numeric: true }));
-
-      return [destinoId.toString(), opcoes] as const;
-    })
-  );
-
-  return Object.fromEntries(listas);
-}
-
-/** Uma página de registros da entidade, do mais recente ao mais antigo. */
-export async function paginaDeRegistros(entidadeId: bigint, campos: CampoEntidade[], chaves: Map<bigint, string>, paginaSolicitada: number) {
-  const where = { Entidade_id: entidadeId };
-  const total = await prisma.registros.count({ where });
-  const totalPaginas = Math.max(1, Math.ceil(total / REGISTROS_POR_PAGINA));
-  const pagina = Math.min(Math.max(1, paginaSolicitada), totalPaginas);
-
-  const registros = await prisma.registros.findMany({
-    where,
-    orderBy: { id: 'desc' },
-    skip: (pagina - 1) * REGISTROS_POR_PAGINA,
-    take: REGISTROS_POR_PAGINA,
-    select: {
-      id: true,
-      dados: true,
-      atualizado_em: true,
-      registros_relacionamentos_registros_relacionamentos_Registro_origem_idToregistros: {
-        orderBy: { ordem: 'asc' },
-        select: {
-          Campo_entidade_id: true,
-          Registro_destino_id: true,
-          registros_registros_relacionamentos_Registro_destino_idToregistros: { select: { Entidade_id: true, dados: true } },
-        },
-      },
-    },
-  });
-
-  const chavePorCampo = new Map(campos.map((campo) => [campo.id, campo.chave]));
-
-  const linhas: RegistroTabela[] = registros.map((registro) => {
-    const relacionamentos: RegistroTabela['relacionamentos'] = {};
-
-    for (const vinculo of registro.registros_relacionamentos_registros_relacionamentos_Registro_origem_idToregistros) {
-      const chave = chavePorCampo.get(vinculo.Campo_entidade_id);
-      const destino = vinculo.registros_registros_relacionamentos_Registro_destino_idToregistros;
-
-      if (!chave || relacionamentos[chave]) continue;
-
-      relacionamentos[chave] = {
-        id: vinculo.Registro_destino_id.toString(),
-        rotulo: rotuloDoRegistro(vinculo.Registro_destino_id, destino.dados, chaves.get(destino.Entidade_id)),
-      };
-    }
-
-    return { id: registro.id.toString(), valores: lerDados(registro.dados), relacionamentos, atualizadoEm: formatarDataHora(registro.atualizado_em) };
-  });
-
-  return { registros: linhas, pagina, totalPaginas, total };
 }

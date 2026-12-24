@@ -26,7 +26,19 @@ export type RegistroTabela = {
   valores: Record<string, unknown>;
   /** Registro relacionado de cada campo de relacionamento, pela chave do campo. */
   relacionamentos: Record<string, RelacionamentoTabela>;
+  criadoEm: string;
   atualizadoEm: string;
 };
 
-export type Opcao = { value: string; label: string };
+/** Lote carregado do banco (a tabela pagina dentro dele) e o tamanho do resultado inteiro. */
+export type InfoLote = {
+  /** Registros que atendem aos filtros, em todos os lotes. */
+  total: number;
+  /** Tamanho aproximado de todos os registros filtrados, em bytes. */
+  bytes: number;
+  lote: number;
+  totalLotes: number;
+  tudo: boolean;
+  /** Registros da entidade, sem filtros (para distinguir "vazia" de "nada encontrado"). */
+  totalEntidade: number;
+};

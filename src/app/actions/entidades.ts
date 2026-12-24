@@ -5,6 +5,7 @@ import type { EstadoAcao } from '@/app/actions/areas';
 import { papelNaArea, papelNaEntidade } from '@/lib/acesso';
 import { verifySession } from '@/lib/dal';
 import {
+  camposComValores,
   camposQueApontamPara,
   conflitoDeConcorrencia,
   descreverReferencias,
@@ -13,7 +14,6 @@ import {
   MENSAGEM_CONFLITO,
   referenciasExternasAEntidade,
   travarEntidade,
-  valoresPorCampo,
   violouChaveEstrangeira,
 } from '@/lib/integridade';
 import { prisma } from '@/lib/prisma';
@@ -155,7 +155,7 @@ export async function editarEntidade(entidadeIdTexto: unknown, dados: unknown): 
 
       const atuais = await tx.campos_entidade.findMany({
         where: { Entidade_id: entidadeId, excluido_em: null },
-        select: { id: true, nome: true, tipo: true, obrigatorio: true, Entidade_destino_id: true },
+        select: { id: true, chave: true, nome: true, tipo: true, obrigatorio: true, Entidade_destino_id: true },
       });
       const visiveis = new Map(atuais.map((campo) => [campo.id.toString(), campo]));
       const informados = [...campos.flatMap((campo) => (campo.id ? [campo.id] : [])), ...excluir];
@@ -172,16 +172,18 @@ export async function editarEntidade(entidadeIdTexto: unknown, dados: unknown): 
       const mudaTipo = (i: number) => visiveis.get(campos[i].id!)!.tipo !== campos[i].tipo;
       const mudaDestino = (i: number) => campos[i].tipo === 'relacionamento' && visiveis.get(campos[i].id!)!.Entidade_destino_id !== destinos[i];
       const sensiveis = campos.flatMap((campo, i) => (campo.id && (mudaTipo(i) || mudaDestino(i)) ? [i] : []));
-      const valores = sensiveis.length ? await valoresPorCampo(tx, entidadeId) : new Map<bigint, number>();
+      const comValores = await camposComValores(
+        tx,
+        entidadeId,
+        sensiveis.map((i) => visiveis.get(campos[i].id!)!)
+      );
 
       for (const i of sensiveis) {
         const atual = visiveis.get(campos[i].id!)!;
-        const total = valores.get(atual.id) ?? 0;
 
-        if (total && mudaTipo(i))
-          throw new ErroIntegridade(`O tipo do campo "${atual.nome}" não pode mudar: ${total} ${total === 1 ? 'registro tem' : 'registros têm'} valor nele.`);
-        if (total && mudaDestino(i))
-          throw new ErroIntegridade(`A entidade relacionada do campo "${atual.nome}" não pode mudar: há ${total} ${total === 1 ? 'vínculo' : 'vínculos'}.`);
+        if (!comValores.has(atual.id)) continue;
+        if (mudaTipo(i)) throw new ErroIntegridade(`O tipo do campo "${atual.nome}" não pode mudar: já há registros com valor nele.`);
+        if (mudaDestino(i)) throw new ErroIntegridade(`A entidade relacionada do campo "${atual.nome}" não pode mudar: já há vínculos nele.`);
       }
 
       if (await tx.entidades.findFirst({ where: { Espaco_trabalho_id: acesso.areaId, nome, id: { not: entidadeId } }, select: { id: true } }))
@@ -194,6 +196,11 @@ export async function editarEntidade(entidadeIdTexto: unknown, dados: unknown): 
         await tx.campos_entidade.updateMany({ where: { id: { in: idsExcluir } }, data: { excluido_em: new Date() } });
         await tx.campos_formulario.deleteMany({ where: { Campo_entidade_id: { in: idsExcluir } } });
       }
+
+      // Apresentação que deixa de fazer sentido: formatação de campos ocultos ou que mudaram de tipo.
+      const semFormatacao = [...idsExcluir, ...sensiveis.filter(mudaTipo).map((i) => visiveis.get(campos[i].id!)!.id)];
+
+      if (semFormatacao.length) await tx.regras_formatacao.deleteMany({ where: { Campo_entidade_id: { in: semFormatacao } } });
 
       const novosObrigatorios: bigint[] = [];
 
@@ -263,6 +270,7 @@ export async function excluirEntidade(entidadeIdTexto: unknown): Promise<EstadoA
       if (apontam.length) {
         await tx.campos_entidade.updateMany({ where: { id: { in: apontam }, excluido_em: null }, data: { excluido_em: new Date() } });
         await tx.campos_formulario.deleteMany({ where: { Campo_entidade_id: { in: apontam } } });
+        await tx.regras_formatacao.deleteMany({ where: { Campo_entidade_id: { in: apontam } } });
       }
 
       // Nenhum campo (de outra entidade ou desta, num auto-relacionamento) continua apontando para ela.
