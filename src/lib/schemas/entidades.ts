@@ -1,7 +1,7 @@
 import { textoOpcional } from '@/lib/schemas/comum';
 import { z } from 'zod';
 
-export const TIPOS_CAMPO = ['texto', 'texto_longo', 'numero', 'data', 'booleano', 'relacionamento'] as const;
+export const TIPOS_CAMPO = ['texto', 'texto_longo', 'numero', 'moeda', 'percentual', 'data', 'data_hora', 'booleano', 'relacionamento'] as const;
 
 export type TipoCampo = (typeof TIPOS_CAMPO)[number];
 
@@ -9,10 +9,59 @@ export const ROTULOS_TIPO_CAMPO: Record<TipoCampo, string> = {
   texto: 'Texto',
   texto_longo: 'Texto longo',
   numero: 'Número',
+  moeda: 'Moeda',
+  percentual: 'Percentual',
   data: 'Data',
+  data_hora: 'Data e hora',
   booleano: 'Sim/Não',
-  relacionamento: 'Relacionamento',
+  relacionamento: 'Objeto (entidade)',
 };
+
+/** Tipos guardados como número. Trocar um pelo outro não altera os valores, só a exibição (15 → R$ 15,00 → 15%). */
+export const TIPOS_NUMERICOS: TipoCampo[] = ['numero', 'moeda', 'percentual'];
+
+export const ehNumerico = (tipo: TipoCampo) => TIPOS_NUMERICOS.includes(tipo);
+
+export const ehData = (tipo: TipoCampo) => tipo === 'data' || tipo === 'data_hora';
+
+/**
+ * Tipos que podem ser únicos ou indexados. Texto longo e Sim/Não não têm uso para isso, e
+ * objetos já são vínculos indexados em `registros_relacionamentos`.
+ */
+export const aceitaIndice = (tipo: TipoCampo) => tipo === 'texto' || ehNumerico(tipo) || ehData(tipo);
+
+/** O tipo pode mudar mesmo com valores cadastrados? Só quando o valor guardado continua o mesmo. */
+export const tiposCompativeis = (de: TipoCampo, para: TipoCampo) => de === para || (ehNumerico(de) && ehNumerico(para));
+
+export const MOEDAS = ['BRL', 'USD', 'EUR'] as const;
+
+export type Moeda = (typeof MOEDAS)[number];
+
+export const ROTULOS_MOEDA: Record<Moeda, string> = { BRL: 'Real (R$)', USD: 'Dólar (US$)', EUR: 'Euro (€)' };
+
+export const SIMBOLOS_MOEDA: Record<Moeda, string> = { BRL: 'R$', USD: 'US$', EUR: '€' };
+
+export const MAXIMO_CASAS = 6;
+
+const formatoSchema = z.object({
+  /** Casas decimais exibidas; `null` = automático. O valor guardado nunca é arredondado. */
+  casas: z.number().int().min(0).max(MAXIMO_CASAS).nullable().default(null),
+  moeda: z.enum(MOEDAS, 'Moeda inválida.').default('BRL'),
+});
+
+/** Como o valor é exibido. Fica em `campos_entidade.configuracao` e vale para tabela, formulários e exportação. */
+export type FormatoCampo = z.infer<typeof formatoSchema>;
+
+export const FORMATO_PADRAO: FormatoCampo = { casas: null, moeda: 'BRL' };
+
+/** Lê o formato guardado; ausente ou inválido vira o padrão. */
+export function lerFormato(configuracao: string | null): FormatoCampo {
+  try {
+    return formatoSchema.parse(JSON.parse(configuracao ?? '{}'));
+  } catch {
+    return FORMATO_PADRAO;
+  }
+}
 
 /**
  * Forma normalizada do nome (sem acentos, minúsculas, sem pontuação), usada só para
@@ -35,7 +84,12 @@ const campoSchema = z
     nome: z.string('Informe o nome do campo.').trim().min(1, 'Todos os campos precisam de um nome.').max(150, 'Nome de campo muito longo (máx. 150).'),
     tipo: z.enum(TIPOS_CAMPO, 'Tipo de campo inválido.'),
     obrigatorio: z.boolean(),
+    /** O valor não se repete entre os registros. Ignorado nos tipos sem índice (ver {@link aceitaIndice}). */
+    unico: z.boolean().default(false),
+    /** Filtros por este campo usam o índice. Campos únicos são sempre indexados. */
+    indexado: z.boolean().default(false),
     Entidade_destino_id: z.string().nullish(),
+    formato: formatoSchema.default(FORMATO_PADRAO),
   })
   .superRefine((campo, ctx) => {
     if (campo.tipo === 'relacionamento' && !campo.Entidade_destino_id)

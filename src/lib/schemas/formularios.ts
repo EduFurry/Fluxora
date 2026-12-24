@@ -1,4 +1,5 @@
 import { textoOpcional } from '@/lib/schemas/comum';
+import { configFormularioSchema } from '@/lib/schemas/regras';
 import { z } from 'zod';
 
 /** Colunas da grade do formulário. */
@@ -37,6 +38,8 @@ const campoFormularioSchema = z.object({
   descricao: textoOpcional(500, 'Texto de ajuda muito longo (máx. 500 caracteres).'),
   /** `true` exige o campo neste formulário; `false` mantém a regra da entidade. */
   obrigatorio: z.boolean(),
+  /** Valor padrão e regras de preenchimento (conferidos com o tipo do campo no servidor). */
+  config: configFormularioSchema,
 });
 
 const linhaSchema = z

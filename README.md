@@ -119,7 +119,8 @@ src/
   - `campos_formulario`, que guarda rótulo, linha, ordem e largura.
 - **Dados:**
   - `registros`, com os valores em JSON indexados pela chave do campo;
-  - `registros_relacionamentos`, com os vínculos entre registros pelo ID.
+  - `registros_relacionamentos`, com os vínculos entre registros pelo ID;
+  - `registros_indices`, com a cópia indexável dos valores de campos únicos ou indexados.
 - **Acesso:**
   - `espacos_trabalho`;
   - `membros_espaco`;

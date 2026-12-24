@@ -2,11 +2,13 @@
 
 import { type LinhaPesquisa, pesquisarRegistros, type ResultadoPesquisa } from '@/app/actions/pesquisa';
 import { formatarCelula } from '@/components/registros/celulas';
+import { IconeProblemas } from '@/components/registros/icone-problemas';
 import type { RelacionamentoTabela } from '@/components/registros/tipos';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { ehNumerico } from '@/lib/schemas/entidades';
 import { MAXIMO_IDS_FILTRO } from '@/lib/schemas/filtros';
 import { cn } from '@/lib/utils_shadcn';
 import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, LoaderCircle, SearchIcon } from 'lucide-react';
@@ -17,6 +19,8 @@ type Props = {
   aoFechar: () => void;
   /** Chave do campo de relacionamento: define a entidade pesquisada e quem pode pesquisar. */
   chave: string;
+  /** Formulário em preenchimento, para aplicar as regras do objeto (`null` = layout padrão). Ausente nos filtros. */
+  formulario?: string | null;
   titulo: string;
   /** Vários registros (filtro "é um de"); sem isso, escolher um fecha a janela. */
   multiplo?: boolean;
@@ -28,18 +32,36 @@ type Props = {
 type Sucesso = Exclude<ResultadoPesquisa, { erro: string }>;
 
 /** Janela de pesquisa de registros de outra entidade, com paginação no banco. */
-export function PesquisaRegistros({ aberto, aoFechar, chave, titulo, multiplo, selecionados = [], aoEscolher }: Props) {
+export function PesquisaRegistros({ aberto, aoFechar, chave, formulario, titulo, multiplo, selecionados = [], aoEscolher }: Props) {
   return (
     <Dialog open={aberto} onOpenChange={(abrir) => !abrir && aoFechar()}>
       <DialogContent className="grid max-h-[calc(100dvh-2rem)] grid-rows-[auto_auto_1fr_auto] sm:max-w-3xl">
         {/* Remonta a cada abertura: pesquisa limpa e escolhas iniciais atuais. */}
-        {aberto && <Conteudo chave={chave} titulo={titulo} multiplo={multiplo} selecionados={selecionados} aoEscolher={aoEscolher} aoFechar={aoFechar} />}
+        {aberto && (
+          <Conteudo
+            chave={chave}
+            formulario={formulario}
+            titulo={titulo}
+            multiplo={multiplo}
+            selecionados={selecionados}
+            aoEscolher={aoEscolher}
+            aoFechar={aoFechar}
+          />
+        )}
       </DialogContent>
     </Dialog>
   );
 }
 
-function Conteudo({ chave, titulo, multiplo, selecionados, aoEscolher, aoFechar }: Omit<Props, 'aberto'> & { selecionados: RelacionamentoTabela[] }) {
+function Conteudo({
+  chave,
+  formulario,
+  titulo,
+  multiplo,
+  selecionados,
+  aoEscolher,
+  aoFechar,
+}: Omit<Props, 'aberto'> & { selecionados: RelacionamentoTabela[] }) {
   const [termo, setTermo] = useState('');
   const [pagina, setPagina] = useState(1);
   const [resultado, setResultado] = useState<Sucesso | null>(null);
@@ -56,7 +78,7 @@ function Conteudo({ chave, titulo, multiplo, selecionados, aoEscolher, aoFechar 
     // Espera a pessoa parar de digitar; respostas atrasadas de pesquisas antigas são ignoradas.
     const espera = setTimeout(
       async () => {
-        const resposta = await pesquisarRegistros({ chave, termo, pagina });
+        const resposta = await pesquisarRegistros({ chave, formulario, termo, pagina });
 
         if (numero !== pedido.current) return;
 
@@ -71,11 +93,14 @@ function Conteudo({ chave, titulo, multiplo, selecionados, aoEscolher, aoFechar 
     );
 
     return () => clearTimeout(espera);
-  }, [chave, termo, pagina]);
+  }, [chave, formulario, termo, pagina]);
 
   const escolhido = (id: string) => escolhidos.some((item) => item.id === id);
 
   function escolher(linha: LinhaPesquisa) {
+    // As regras do formulário não deixam usar este registro (o ícone da linha explica o motivo).
+    if (linha.impedimento) return;
+
     const item = { id: linha.id, rotulo: linha.rotulo };
 
     if (!multiplo) {
@@ -143,6 +168,7 @@ function Conteudo({ chave, titulo, multiplo, selecionados, aoEscolher, aoFechar 
                     key={linha.id}
                     tabIndex={0}
                     aria-selected={marcado}
+                    aria-disabled={!!linha.impedimento}
                     data-state={marcado ? 'selected' : undefined}
                     onClick={() => escolher(linha)}
                     onKeyDown={(e) => {
@@ -151,14 +177,17 @@ function Conteudo({ chave, titulo, multiplo, selecionados, aoEscolher, aoFechar 
                       e.preventDefault();
                       escolher(linha);
                     }}
-                    className="focus-visible:bg-muted/50 cursor-pointer outline-none">
+                    className={cn('focus-visible:bg-muted/50 outline-none', linha.impedimento ? 'text-muted-foreground cursor-not-allowed' : 'cursor-pointer')}>
                     <TableCell className="text-muted-foreground text-xs tabular-nums">
-                      {marcado ? <CheckIcon className="text-primary size-4" aria-label="Marcado" /> : `#${linha.id}`}
+                      <span className="flex items-center gap-1.5">
+                        {marcado ? <CheckIcon className="text-primary size-4" aria-label="Marcado" /> : `#${linha.id}`}
+                        {linha.impedimento && <IconeProblemas titulo="Não pode ser escolhido" problemas={[linha.impedimento]} />}
+                      </span>
                     </TableCell>
                     {colunas.length ? (
                       colunas.map((coluna) => (
-                        <TableCell key={coluna.chave} className={cn('max-w-56 truncate', coluna.tipo === 'numero' && 'text-right tabular-nums')}>
-                          {formatarCelula(coluna.tipo, linha.valores[coluna.chave])}
+                        <TableCell key={coluna.chave} className={cn('max-w-56 truncate', ehNumerico(coluna.tipo) && 'text-right tabular-nums')}>
+                          {formatarCelula(coluna.tipo, linha.valores[coluna.chave], coluna.formato)}
                         </TableCell>
                       ))
                     ) : (

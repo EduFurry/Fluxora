@@ -37,9 +37,9 @@ export async function POST(request: Request, { params }: Contexto) {
   const pedidas = corpo.data.colunas.flatMap((coluna): ColunaExportada[] => {
     const campo = campoPorChave.get(coluna.chave);
 
-    return campo ? [{ chave: campo.chave, nome: coluna.nome, tipo: campo.tipo }] : [];
+    return campo ? [{ chave: campo.chave, nome: coluna.nome, tipo: campo.tipo, formato: campo.formato }] : [];
   });
-  const colunas = pedidas.length ? pedidas : campos.map((campo) => ({ chave: campo.chave, nome: campo.nome, tipo: campo.tipo }));
+  const colunas = pedidas.length ? pedidas : campos.map((campo) => ({ chave: campo.chave, nome: campo.nome, tipo: campo.tipo, formato: campo.formato }));
   const { ids } = await idsDaSelecao(prisma, entidadeId, campos, selecao);
 
   if (!ids.length) return erro('Nenhum dos registros selecionados existe mais.', 404);

@@ -1,21 +1,32 @@
 'use client';
 
 import { criarRegistro, editarRegistro, excluirRegistro, type ResultadoRegistro } from '@/app/actions/registros';
+import { EntradaNumero } from '@/components/registros/entrada-numero';
 import { FiltrosRegistros } from '@/components/registros/filtros-registros';
 import { FormatacaoColunas } from '@/components/registros/formatacao-colunas';
 import { PesquisaRegistros } from '@/components/registros/pesquisa-registros';
 import { TabelaRegistros } from '@/components/registros/tabela-registros';
-import type { CampoPreenchimento, ColunaTabela, InfoLote, LayoutPreenchimento, RegistroTabela } from '@/components/registros/tipos';
+import {
+  chaveLayout,
+  type CampoPreenchimento,
+  type ColunaTabela,
+  type InfoLote,
+  type LayoutPreenchimento,
+  type RegistroTabela,
+} from '@/components/registros/tipos';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
-import { filtrosPadrao, mesmosFiltros, PARAMETRO_FILTROS, type Filtros } from '@/lib/schemas/filtros';
+import { agora } from '@/lib/datas';
+import { ehNumerico } from '@/lib/schemas/entidades';
+import { filtrosDePendencias, filtrosPadrao, mesmosFiltros, PARAMETRO_FILTROS, type Filtros } from '@/lib/schemas/filtros';
 import type { RegraFormatacao } from '@/lib/schemas/formatacao';
 import { CLASSES_LARGURA } from '@/lib/schemas/formularios';
-import { errosPorCampo, montarSchemaRegistro, valorParaEntrada, type ValorEntrada, type ValoresEntrada } from '@/lib/schemas/registros';
+import { diasDaEdicao, errosPorCampo, montarSchemaRegistro, valorParaEntrada, type ValorEntrada, type ValoresEntrada } from '@/lib/schemas/registros';
+import { padraoParaEntrada } from '@/lib/schemas/regras';
 import { cn } from '@/lib/utils_shadcn';
 import {
   ChevronLeftIcon,
@@ -27,6 +38,7 @@ import {
   PlusIcon,
   SearchIcon,
   Trash2Icon,
+  TriangleAlertIcon,
   XIcon,
 } from 'lucide-react';
 import Link from 'next/link';
@@ -51,12 +63,18 @@ type Props = {
   /** Nomes dos registros escolhidos nos filtros "é um de", por ID. */
   rotulosFiltro: Record<string, string>;
   regras: RegraFormatacao[];
+  /** Registros a corrigir em cada formulário (`chaveLayout`); `null` = entidade grande demais para contar. */
+  totaisPendencias: Record<string, number> | null;
+  /** "Agora" no servidor, para os valores padrão de data coincidirem com o HTML inicial. */
+  momento: string;
 };
 
-const chaveLayout = (layout: LayoutPreenchimento) => layout.id ?? 'padrao';
+/** Valores de um novo registro: os padrões do formulário; o resto, vazio. */
+function valoresIniciais(colunas: ColunaTabela[], layout: LayoutPreenchimento | null, momento: string): ValoresEntrada {
+  const padroes = new Map(layout?.linhas.flat().map((campo) => [campo.chave, campo.padrao]));
 
-const valoresVazios = (colunas: ColunaTabela[]): ValoresEntrada =>
-  Object.fromEntries(colunas.map((coluna) => [coluna.chave, coluna.tipo === 'booleano' ? false : '']));
+  return Object.fromEntries(colunas.map((coluna) => [coluna.chave, padraoParaEntrada(coluna.tipo, padroes.get(coluna.chave) ?? null, momento)]));
+}
 
 function valoresDoRegistro(colunas: ColunaTabela[], registro: RegistroTabela): ValoresEntrada {
   return Object.fromEntries(
@@ -91,11 +109,15 @@ export function TelaRegistros({
   filtros,
   rotulosFiltro,
   regras,
+  totaisPendencias,
+  momento,
 }: Props) {
   // Sem permissão de edição não há layouts (só a tabela é exibida).
   const [layoutId, setLayoutId] = useState(() => layouts.find((layout) => layout.id === layoutInicial)?.id ?? (layouts[0] ? chaveLayout(layouts[0]) : null));
   const [emEdicao, setEmEdicao] = useState<RegistroTabela | null>(null);
-  const [valores, setValores] = useState<ValoresEntrada>(() => valoresVazios(colunas));
+  const layout = layouts.find((item) => chaveLayout(item) === layoutId) ?? layouts[0] ?? null;
+  const formularioAtual = layout && chaveLayout(layout);
+  const [valores, setValores] = useState<ValoresEntrada>(() => valoresIniciais(colunas, layout, momento));
   const [erros, setErros] = useState<Record<string, string>>({});
   /** Nome exibido do registro escolhido em cada campo de relacionamento, pela chave. */
   const [rotulos, setRotulos] = useState<Record<string, string>>({});
@@ -130,8 +152,36 @@ export function TelaRegistros({
     startConsulta(() => router.push(busca ? `${caminho}?${busca}` : caminho, { scroll: false }));
   }
 
-  const layout = layouts.find((item) => chaveLayout(item) === layoutId) ?? layouts[0] ?? null;
   const mostrarFormulario = podeEditar && !!layout;
+  const totalPendencias = formularioAtual ? totaisPendencias?.[formularioAtual] : undefined;
+  const podeTerPendencias = !!layout?.linhas.flat().some((campo) => campo.obrigatorio || campo.regras.length);
+  // Sem contagem (entidade grande), o botão aparece sempre que houver regra a conferir.
+  const mostrarPendencias = podeEditar && (!!filtros.pendencias || (totaisPendencias ? !!totalPendencias : podeTerPendencias));
+
+  /** Problemas do registro no formulário, para já aparecerem nos campos ao abrir a edição. */
+  const problemasDe = (registro: RegistroTabela, formulario: string | null) => (formulario && registro.pendencias[formulario]) || {};
+
+  function trocarLayout(chave: string) {
+    const novo = layouts.find((item) => chaveLayout(item) === chave);
+
+    if (!novo) return;
+
+    setLayoutId(chave);
+    setErros(emEdicao ? problemasDe(emEdicao, chave) : {});
+
+    // No cadastro, valores já digitados ficam; o que ainda estava no padrão assume o do novo formulário.
+    if (!emEdicao) {
+      const antigos = valoresIniciais(colunas, layout, agora());
+      const novos = valoresIniciais(colunas, novo, agora());
+
+      setValores((atuais) =>
+        Object.fromEntries(Object.entries(atuais).map(([chave, valor]) => [chave, !valor || valor === antigos[chave] ? novos[chave] : valor]))
+      );
+    }
+
+    // O filtro de pendências segue as regras do formulário escolhido.
+    if (filtros.pendencias) consultar({ filtros: { ...filtros, pendencias: chave } });
+  }
 
   // A tabela usa os rótulos e a ordem do formulário escolhido; campos fora dele vêm no fim, com o nome da entidade.
   const colunasDaTabela = useMemo(() => {
@@ -157,7 +207,7 @@ export function TelaRegistros({
     setEmEdicao(registro);
     setValores(valoresDoRegistro(colunas, registro));
     setRotulos(Object.fromEntries(Object.entries(registro.relacionamentos).map(([chave, relacionado]) => [chave, relacionado.rotulo])));
-    setErros({});
+    setErros(problemasDe(registro, formularioAtual));
 
     // Com o formulário acima da tabela, rola até ele para mostrar que entrou em edição.
     const formulario = formularioRef.current;
@@ -167,7 +217,7 @@ export function TelaRegistros({
 
   function cancelarEdicao() {
     setEmEdicao(null);
-    setValores(valoresVazios(colunas));
+    setValores(valoresIniciais(colunas, layout, agora()));
     setRotulos({});
     setErros({});
   }
@@ -197,7 +247,8 @@ export function TelaRegistros({
 
     const campos = layout.linhas.flat();
     const doFormulario = Object.fromEntries(campos.map((campo) => [campo.chave, valores[campo.chave]]));
-    const validacao = montarSchemaRegistro(campos).safeParse(doFormulario);
+    const dias = diasDaEdicao(doFormulario, emEdicao && valoresDoRegistro(colunas, emEdicao), emEdicao?.dias ?? []);
+    const validacao = montarSchemaRegistro(campos, dias).safeParse(doFormulario);
 
     if (!validacao.success) {
       setErros(errosPorCampo(validacao.error));
@@ -256,7 +307,7 @@ export function TelaRegistros({
                 <Select
                   items={layouts.map((item) => ({ value: chaveLayout(item), label: item.nome }))}
                   value={layoutId}
-                  onValueChange={(valor) => valor && setLayoutId(valor as string)}>
+                  onValueChange={(valor) => valor && trocarLayout(valor as string)}>
                   <SelectTrigger size="sm" aria-label="Formulário usado">
                     <SelectValue />
                   </SelectTrigger>
@@ -293,6 +344,7 @@ export function TelaRegistros({
                   <CampoEntrada
                     key={campo.campoId}
                     campo={campo}
+                    formulario={layout.id}
                     valor={valores[campo.chave] ?? (campo.tipo === 'booleano' ? false : '')}
                     erro={erros[campo.chave]}
                     rotulo={rotulos[campo.chave]}
@@ -335,7 +387,27 @@ export function TelaRegistros({
       <div className="grid gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-semibold">Registros</h2>
-          {dono && <FormatacaoColunas entidadeId={entidadeId} colunas={colunas} regras={regras} />}
+          <div className="flex flex-wrap items-center gap-2">
+            {mostrarPendencias && formularioAtual && (
+              <Button
+                type="button"
+                variant={filtros.pendencias ? 'secondary' : 'outline'}
+                size="sm"
+                aria-pressed={!!filtros.pendencias}
+                disabled={consultando}
+                onClick={() => consultar({ filtros: filtros.pendencias ? filtrosPadrao() : filtrosDePendencias(formularioAtual) })}
+                title={
+                  filtros.pendencias
+                    ? 'Voltar a ver os registros deste mês'
+                    : `Ver só os registros, de qualquer período, em desacordo com as regras de "${layout?.nome}"`
+                }>
+                <TriangleAlertIcon className="text-amber-600 dark:text-amber-400" />
+                {totalPendencias ? `Precisam de alteração (${totalPendencias.toLocaleString('pt-BR')})` : 'Precisam de alteração'}
+                {filtros.pendencias && <XIcon />}
+              </Button>
+            )}
+            {dono && <FormatacaoColunas entidadeId={entidadeId} colunas={colunas} regras={regras} />}
+          </div>
         </div>
 
         <FiltrosRegistros
@@ -357,6 +429,7 @@ export function TelaRegistros({
             colunas={colunasDaTabela}
             registros={registros}
             regras={regras}
+            formulario={formularioAtual}
             selecionado={emEdicao?.id ?? null}
             aoSelecionar={mostrarFormulario ? editar : undefined}
             carregando={consultando}
@@ -367,7 +440,16 @@ export function TelaRegistros({
           />
         ) : (
           <div className="text-muted-foreground flex min-h-40 flex-col items-center justify-center gap-2 rounded-xl border border-dashed p-8 text-center text-sm">
-            {lote.totalEntidade ? (
+            {filtros.pendencias ? (
+              <>
+                <p className="text-foreground font-medium">
+                  Nenhum registro precisa de alteração{(filtros.periodo || filtros.condicoes.length > 0) && ' com estes filtros'}
+                </p>
+                <Button variant="outline" size="sm" onClick={() => consultar({ filtros: filtrosPadrao() })} disabled={consultando}>
+                  Voltar aos registros
+                </Button>
+              </>
+            ) : lote.totalEntidade ? (
               <>
                 <p className="text-foreground font-medium">Nenhum registro encontrado com estes filtros</p>
                 {filtros.periodo && (
@@ -391,6 +473,7 @@ export function TelaRegistros({
 
 function CampoEntrada({
   campo,
+  formulario,
   valor,
   erro,
   rotulo,
@@ -398,6 +481,8 @@ function CampoEntrada({
   aoAlterar,
 }: {
   campo: CampoPreenchimento;
+  /** ID do formulário em preenchimento (`null` = layout padrão). */
+  formulario: string | null;
   valor: ValorEntrada;
   erro?: string;
   /** Nome do registro escolhido (campos de relacionamento). */
@@ -417,22 +502,25 @@ function CampoEntrada({
   };
 
   function entrada() {
+    if (ehNumerico(campo.tipo))
+      return (
+        <EntradaNumero
+          {...comum}
+          tipo={campo.tipo}
+          formato={campo.formato}
+          value={valor as string}
+          onChange={(e) => aoAlterar(e.target.value)}
+          placeholder={campo.placeholder}
+        />
+      );
+
     switch (campo.tipo) {
       case 'texto_longo':
         return <Textarea {...comum} value={valor as string} onChange={(e) => aoAlterar(e.target.value)} placeholder={campo.placeholder} className="min-h-20" />;
-      case 'numero':
-        return (
-          <Input
-            {...comum}
-            type="text"
-            inputMode="decimal"
-            value={valor as string}
-            onChange={(e) => aoAlterar(e.target.value)}
-            placeholder={campo.placeholder || '0'}
-          />
-        );
       case 'data':
         return <Input {...comum} type="date" value={valor as string} onChange={(e) => aoAlterar(e.target.value)} />;
+      case 'data_hora':
+        return <Input {...comum} type="datetime-local" value={valor as string} onChange={(e) => aoAlterar(e.target.value)} />;
       case 'booleano':
         return (
           <label className="flex min-h-8 items-center gap-2 text-sm">
@@ -465,6 +553,7 @@ function CampoEntrada({
               aberto={pesquisando}
               aoFechar={() => setPesquisando(false)}
               chave={campo.chave}
+              formulario={formulario}
               titulo={`Escolher ${campo.destinoNome ?? 'registro'}`}
               aoEscolher={([escolhido]) => escolhido && aoAlterar(escolhido.id, escolhido.rotulo)}
             />

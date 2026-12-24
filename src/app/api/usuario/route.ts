@@ -18,6 +18,7 @@ export async function GET() {
   if (process.env.NODE_ENV === 'production') return new Response(null, { status: 404 });
 
   const usuario = await prisma.usuarios.create({ data: { nome: 'Eduardo', email: 'edu@gmail.com', senha_hash: await hash_padrao('Edu') } });
+  await prisma.usuarios.create({ data: { nome: 'Nathalia', email: 'nati@gmail.com', senha_hash: await hash_padrao('Nati') } });
 
   return Response.json({ message: 'deu certo', user: serializarJson({ id: usuario.id, nome: usuario.nome, email: usuario.email }) });
 }

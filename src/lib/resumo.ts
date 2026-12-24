@@ -1,5 +1,5 @@
-import { formatarDataCurta } from '@/lib/datas';
-import type { TipoCampo } from '@/lib/schemas/entidades';
+import { formatarNumero, formatarValor } from '@/lib/formatos';
+import { ehData, type FormatoCampo, type TipoCampo } from '@/lib/schemas/entidades';
 
 /** Linha de resumo da tabela, como a barra de status do Excel. */
 
@@ -23,18 +23,21 @@ export const ROTULOS_RESUMO: Record<FuncaoResumo, string> = {
 
 export const RESUMOS_POR_TIPO: Record<TipoCampo, FuncaoResumo[]> = {
   numero: ['nenhum', 'soma', 'media', 'mediana', 'minimo', 'maximo', 'contagem', 'unicos', 'vazios'],
+  moeda: ['nenhum', 'soma', 'media', 'mediana', 'minimo', 'maximo', 'contagem', 'unicos', 'vazios'],
+  percentual: ['nenhum', 'soma', 'media', 'mediana', 'minimo', 'maximo', 'contagem', 'unicos', 'vazios'],
   data: ['nenhum', 'minimo', 'maximo', 'contagem', 'unicos', 'vazios'],
+  data_hora: ['nenhum', 'minimo', 'maximo', 'contagem', 'unicos', 'vazios'],
   texto: ['nenhum', 'contagem', 'unicos', 'vazios'],
   texto_longo: ['nenhum', 'contagem', 'vazios'],
   booleano: ['nenhum', 'sim', 'nao'],
   relacionamento: ['nenhum', 'contagem', 'unicos', 'vazios'],
 };
 
-export const resumoPadrao = (tipo: TipoCampo): FuncaoResumo => (tipo === 'numero' ? 'soma' : 'nenhum');
+export const resumoPadrao = (tipo: TipoCampo): FuncaoResumo =>
+  // Somar percentuais raramente faz sentido; a média, sim.
+  tipo === 'numero' || tipo === 'moeda' ? 'soma' : tipo === 'percentual' ? 'media' : 'nenhum';
 
 const inteiro = new Intl.NumberFormat('pt-BR');
-const decimal = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 4 });
-const exato = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 10 });
 
 const vazio = (valor: unknown) => valor === null || valor === undefined || valor === '';
 
@@ -48,7 +51,11 @@ const arredondar = (numero: number) => Number(numero.toPrecision(15));
  * Calcula o resumo de uma coluna. `valores` traz o valor de cada linha (o ID do registro
  * escolhido, nos relacionamentos). Retorna o texto pronto para exibir, ou `null` sem resumo.
  */
-export function resumir(funcao: FuncaoResumo, tipo: TipoCampo, valores: unknown[]): string | null {
+export function resumir(funcao: FuncaoResumo, tipo: TipoCampo, valores: unknown[], formato: FormatoCampo): string | null {
+  /** Soma e extremos saem exatos; médias, com até 4 casas. Ambos no formato da coluna (R$, %, casas). */
+  const exato = (numero: number) => formatarNumero(tipo, numero, formato);
+  const decimal = (numero: number) => formatarNumero(tipo, numero, formato, 4);
+
   if (funcao === 'nenhum') return null;
 
   const preenchidos = valores.filter((valor) => !vazio(valor));
@@ -66,12 +73,12 @@ export function resumir(funcao: FuncaoResumo, tipo: TipoCampo, valores: unknown[
       return inteiro.format(valores.filter((valor) => valor === false).length);
   }
 
-  if (tipo === 'data') {
+  if (ehData(tipo)) {
     const datas = preenchidos.map(String).sort();
 
     if (!datas.length) return '—';
 
-    return formatarDataCurta(funcao === 'minimo' ? datas[0] : datas[datas.length - 1]);
+    return formatarValor(tipo, funcao === 'minimo' ? datas[0] : datas[datas.length - 1], formato);
   }
 
   const numeros = preenchidos.filter((valor): valor is number => typeof valor === 'number');
@@ -80,20 +87,20 @@ export function resumir(funcao: FuncaoResumo, tipo: TipoCampo, valores: unknown[
 
   switch (funcao) {
     case 'soma':
-      return exato.format(arredondar(numeros.reduce((soma, numero) => soma + numero, 0)));
+      return exato(arredondar(numeros.reduce((soma, numero) => soma + numero, 0)));
     case 'media':
-      return decimal.format(numeros.reduce((soma, numero) => soma + numero, 0) / numeros.length);
+      return decimal(numeros.reduce((soma, numero) => soma + numero, 0) / numeros.length);
     case 'mediana': {
       const ordenados = [...numeros].sort((a, b) => a - b);
       const meio = Math.floor(ordenados.length / 2);
 
-      return decimal.format(ordenados.length % 2 ? ordenados[meio] : (ordenados[meio - 1] + ordenados[meio]) / 2);
+      return decimal(ordenados.length % 2 ? ordenados[meio] : (ordenados[meio - 1] + ordenados[meio]) / 2);
     }
     // reduce, e não Math.min(...lista): com centenas de milhares de linhas o spread estoura a pilha.
     case 'minimo':
-      return exato.format(numeros.reduce((menor, numero) => (numero < menor ? numero : menor)));
+      return exato(numeros.reduce((menor, numero) => (numero < menor ? numero : menor)));
     case 'maximo':
-      return exato.format(numeros.reduce((maior, numero) => (numero > maior ? numero : maior)));
+      return exato(numeros.reduce((maior, numero) => (numero > maior ? numero : maior)));
     default:
       return null;
   }

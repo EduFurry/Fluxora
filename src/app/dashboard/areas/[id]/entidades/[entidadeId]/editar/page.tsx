@@ -6,7 +6,7 @@ import { requireSession } from '@/lib/dal';
 import { camposQueApontamPara, descreverReferencias, referenciasExternasAEntidade, valoresPorCampo } from '@/lib/integridade';
 import { prisma } from '@/lib/prisma';
 import { parseId } from '@/lib/schemas/comum';
-import type { TipoCampo } from '@/lib/schemas/entidades';
+import { lerFormato, type TipoCampo } from '@/lib/schemas/entidades';
 import { notFound } from 'next/navigation';
 
 type Props = { params: Promise<{ id: string; entidadeId: string }> };
@@ -31,7 +31,7 @@ export default async function Page({ params }: Props) {
       campos: {
         where: { excluido_em: null },
         orderBy: [{ ordem: 'asc' }, { id: 'asc' }],
-        select: { id: true, nome: true, tipo: true, obrigatorio: true, Entidade_destino_id: true },
+        select: { id: true, nome: true, tipo: true, obrigatorio: true, unico: true, indexado: true, configuracao: true, Entidade_destino_id: true },
       },
       _count: { select: { registros: true, formularios: true, campos: { where: { excluido_em: { not: null } } } } },
     },
@@ -85,6 +85,9 @@ export default async function Page({ params }: Props) {
               nome: campo.nome,
               tipo: campo.tipo as TipoCampo,
               obrigatorio: campo.obrigatorio,
+              unico: campo.unico,
+              indexado: campo.indexado,
+              formato: lerFormato(campo.configuracao),
               Entidade_destino_id: campo.Entidade_destino_id?.toString() ?? null,
               valores: valores.get(campo.id) ?? 0,
             })),

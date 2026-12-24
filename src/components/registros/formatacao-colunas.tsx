@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { ehData, ehNumerico } from '@/lib/schemas/entidades';
 import {
   CLASSES_COR,
   CORES_FORMATACAO,
@@ -32,8 +33,8 @@ let proximoUid = 0;
 /** Números ficam guardados com ponto; na tela, com vírgula. */
 const paraTela = (regra: RegraFormatacao, tipo: ColunaTabela['tipo'] | undefined): Linha => ({
   ...regra,
-  valor: tipo === 'numero' ? (regra.valor?.replace('.', ',') ?? null) : (regra.valor ?? null),
-  valor2: tipo === 'numero' ? (regra.valor2?.replace('.', ',') ?? null) : (regra.valor2 ?? null),
+  valor: tipo && ehNumerico(tipo) ? (regra.valor?.replace('.', ',') ?? null) : (regra.valor ?? null),
+  valor2: tipo && ehNumerico(tipo) ? (regra.valor2?.replace('.', ',') ?? null) : (regra.valor2 ?? null),
   uid: proximoUid++,
 });
 
@@ -75,7 +76,7 @@ function Editor({ entidadeId, colunas, regras, aoFechar }: Props & { aoFechar: (
   }
 
   function adicionar() {
-    const coluna = colunas.find((item) => item.tipo === 'numero') ?? colunas[0];
+    const coluna = colunas.find((item) => ehNumerico(item.tipo)) ?? colunas[0];
 
     if (coluna)
       setLinhas((atuais) => [
@@ -93,18 +94,19 @@ function Editor({ entidadeId, colunas, regras, aoFechar }: Props & { aoFechar: (
   }
 
   function salvar() {
-    const regrasNormalizadas: RegraFormatacao[] = [];
+    const novas: RegraFormatacao[] = [];
 
     for (const { uid: _uid, ...regra } of linhas) {
       const coluna = colunas.find((item) => item.chave === regra.chave);
       const resultado = coluna ? normalizarRegra(regra, coluna.tipo, coluna.nome) : { erro: 'Uma das colunas não existe mais.' };
 
       if ('erro' in resultado) return void toast.error(resultado.erro);
-      regrasNormalizadas.push(resultado.regra);
+      // Vai como foi digitada: quem normaliza é o servidor (normalizar duas vezes mudaria "1,234" em moeda).
+      novas.push(regra);
     }
 
     startTransition(async () => {
-      const resultado = await salvarFormatacao(entidadeId, regrasNormalizadas);
+      const resultado = await salvarFormatacao(entidadeId, novas);
 
       if ('erro' in resultado) return void toast.error(resultado.erro);
 
@@ -132,14 +134,14 @@ function Editor({ entidadeId, colunas, regras, aoFechar }: Props & { aoFechar: (
               const quantos = valoresDoOperador(linha.operador);
               const entrada = (campo: 'valor' | 'valor2', rotulo: string) => (
                 <Input
-                  type={tipo === 'data' ? 'date' : 'text'}
-                  inputMode={tipo === 'numero' ? 'decimal' : undefined}
+                  type={ehData(tipo) ? 'date' : 'text'}
+                  inputMode={ehNumerico(tipo) ? 'decimal' : undefined}
                   value={linha[campo] ?? ''}
                   onChange={(e) => alterar(linha.uid, { [campo]: e.target.value })}
                   placeholder={rotulo}
                   aria-label={rotulo}
                   maxLength={255}
-                  className={cn('h-7', tipo === 'data' ? 'w-36' : 'w-28')}
+                  className={cn('h-7', ehData(tipo) ? 'w-36' : 'w-28')}
                 />
               );
 

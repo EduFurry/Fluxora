@@ -1,10 +1,12 @@
 import { PageHeader } from '@/components/page-header';
 import { TelaRegistros } from '@/components/registros/tela-registros';
+import { chaveLayout } from '@/components/registros/tipos';
 import { Badge } from '@/components/ui/badge';
 import { buttonVariants } from '@/components/ui/button';
 import { papelNaArea, podeEditarRegistros } from '@/lib/acesso';
-import { carregarRegistros, regrasDaEntidade, rotulosDosFiltros } from '@/lib/consulta-registros';
+import { carregarRegistros, contarPendencias, regrasDaEntidade, rotulosDosFiltros } from '@/lib/consulta-registros';
 import { requireSession } from '@/lib/dal';
+import { agora } from '@/lib/datas';
 import { prisma } from '@/lib/prisma';
 import { camposDaEntidade, layoutsDaEntidade } from '@/lib/registros';
 import { parseId } from '@/lib/schemas/comum';
@@ -41,18 +43,23 @@ export default async function Page({ params, searchParams }: Props) {
   const busca = await searchParams;
   const podeEditar = podeEditarRegistros(papel);
   const campos = await camposDaEntidade(entidadeId);
-  const colunas = campos.map((campo) => ({ chave: campo.chave, nome: campo.nome, tipo: campo.tipo }));
+  const colunas = campos.map((campo) => ({ chave: campo.chave, nome: campo.nome, tipo: campo.tipo, formato: campo.formato }));
+  // Quem só lê também recebe os layouts: a tabela usa os rótulos do formulário.
+  const layouts = await layoutsDaEntidade(entidadeId, campos);
   // Filtros da URL nunca são confiados: só colunas visíveis, operadores do tipo e valores válidos.
   const filtros = sanitizarFiltros(decodificarFiltros(parametro(busca[PARAMETRO_FILTROS])) ?? filtrosPadrao(), colunas);
+
+  // Pendências são de quem pode corrigi-las, e só de um formulário que existe.
+  if (!podeEditar || !layouts.some((layout) => chaveLayout(layout) === filtros.pendencias)) filtros.pendencias = null;
+
   const opcoesConsulta = { lote: Number.parseInt(parametro(busca.lote) ?? '1', 10) || 1, tudo: parametro(busca.tudo) === '1' };
 
-  const [layouts, consulta, rotulosFiltro, regras, totalEntidade] = await Promise.all([
-    // Quem só lê também recebe os layouts: a tabela usa os rótulos do formulário.
-    layoutsDaEntidade(entidadeId, campos),
-    carregarRegistros(entidadeId, campos, filtros, opcoesConsulta),
+  const [consulta, rotulosFiltro, regras, totalEntidade, totaisPendencias] = await Promise.all([
+    carregarRegistros(entidadeId, campos, filtros, podeEditar ? layouts : [], opcoesConsulta),
     rotulosDosFiltros(filtros, campos),
     regrasDaEntidade(entidadeId),
     prisma.registros.count({ where: { Entidade_id: entidadeId } }),
+    podeEditar ? contarPendencias(entidadeId, campos, layouts) : null,
   ]);
 
   const dono = papel === 'dono';
@@ -94,6 +101,8 @@ export default async function Page({ params, searchParams }: Props) {
           filtros={filtros}
           rotulosFiltro={rotulosFiltro}
           regras={regras}
+          totaisPendencias={totaisPendencias}
+          momento={agora()}
         />
       </div>
     </>

@@ -69,6 +69,23 @@ export function formatarDataCurta(data: string) {
   return dia ? `${dia}/${mes}/${ano}` : data;
 }
 
+/** "Agora" no fuso da empresa, no formato do `<input type="datetime-local">` (`AAAA-MM-DDTHH:MM`). */
+export const agora = () => horaLocalComoUtc(new Date()).toISOString().slice(0, 16);
+
+/** `AAAA-MM-DDTHH:MM` → `DD/MM/AAAA HH:MM`. A hora já é a local: não há conversão de fuso. */
+export function formatarDataHoraLocal(texto: string) {
+  const [data, hora] = texto.split('T');
+
+  return hora ? `${formatarDataCurta(data)} ${hora}` : formatarDataCurta(data);
+}
+
+/** Data de uma regra ou valor padrão: `hoje`, `hoje+2` e `hoje-30` viram `AAAA-MM-DD`; datas fixas voltam como estão. */
+export function resolverData(valor: string, dia: string) {
+  const relativa = /^hoje([+-]\d+)?$/.exec(valor);
+
+  return relativa ? somarDias(dia, Number(relativa[1] ?? 0)) : valor;
+}
+
 /** Atalhos de período usados no filtro. `null` = todo o período. */
 export const PERIODOS_RAPIDOS: { id: string; rotulo: string; intervalo: (hoje: string) => { de: string; ate: string } | null }[] = [
   { id: 'mes', rotulo: 'Este mês', intervalo: (dia) => mesDe(dia) },

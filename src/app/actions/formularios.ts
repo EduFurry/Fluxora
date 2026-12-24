@@ -5,12 +5,12 @@ import type { EstadoAcao } from '@/app/actions/areas';
 import { verifySession } from '@/lib/dal';
 import { conflitoDeConcorrencia, emTransacao, ErroIntegridade, MENSAGEM_CONFLITO, travarEntidade } from '@/lib/integridade';
 import { prisma } from '@/lib/prisma';
+import { type CampoEntidade, camposDaEntidade } from '@/lib/registros';
 import { parseId } from '@/lib/schemas/comum';
 import { formularioSchema, type FormularioValidado } from '@/lib/schemas/formularios';
+import { normalizarConfig } from '@/lib/schemas/regras';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
-
-type CampoDaEntidade = { id: bigint; nome: string; obrigatorio: boolean };
 
 /**
  * Regras do layout em relação à entidade:
@@ -18,7 +18,7 @@ type CampoDaEntidade = { id: bigint; nome: string; obrigatorio: boolean };
  * - campos obrigatórios na entidade precisam estar no formulário.
  * Campos ocultos (excluídos) não fazem parte da entidade para o layout.
  */
-function validarCamposDoLayout(linhas: FormularioValidado['linhas'], campos: CampoDaEntidade[]): string | null {
+function validarCamposDoLayout(linhas: FormularioValidado['linhas'], campos: CampoEntidade[]): string | null {
   const camposDaEntidade = new Set(campos.map((campo) => campo.id.toString()));
   const idsUsados = new Set(linhas.flat().map((campo) => campo.Campo_entidade_id));
 
@@ -31,9 +31,18 @@ function validarCamposDoLayout(linhas: FormularioValidado['linhas'], campos: Cam
   return null;
 }
 
-/** Converte as linhas do construtor nas linhas de `campos_formulario` (linha, ordem e largura). */
-function montarCamposFormulario(linhas: FormularioValidado['linhas'], campos: CampoDaEntidade[]) {
-  const obrigatorioNaEntidade = new Map(campos.map((campo) => [campo.id.toString(), campo.obrigatorio]));
+/** Regras e valor padrão conferidos com o tipo do campo, prontos para `configuracao`. */
+function montarConfiguracao(campo: CampoEntidade, entrada: FormularioValidado['linhas'][number][number]['config']) {
+  const resultado = normalizarConfig(campo, entrada);
+
+  if ('erro' in resultado) throw new ErroIntegridade(resultado.erro);
+
+  return resultado.config.padrao === null && !resultado.config.regras.length ? null : JSON.stringify(resultado.config);
+}
+
+/** Converte as linhas do construtor nas linhas de `campos_formulario`. O layout já passou por `validarCamposDoLayout`. */
+function montarCamposFormulario(linhas: FormularioValidado['linhas'], campos: CampoEntidade[]) {
+  const campoPorId = new Map(campos.map((campo) => [campo.id.toString(), campo]));
 
   return linhas.flatMap((itens, linha) =>
     itens.map((campo, ordem) => ({
@@ -42,7 +51,8 @@ function montarCamposFormulario(linhas: FormularioValidado['linhas'], campos: Ca
       placeholder: campo.placeholder,
       descricao: campo.descricao,
       // NULL herda da entidade; true exige só neste formulário. Nunca afrouxa a regra da entidade.
-      obrigatorio: obrigatorioNaEntidade.get(campo.Campo_entidade_id) || !campo.obrigatorio ? null : true,
+      obrigatorio: campoPorId.get(campo.Campo_entidade_id)!.obrigatorio || !campo.obrigatorio ? null : true,
+      configuracao: montarConfiguracao(campoPorId.get(campo.Campo_entidade_id)!, campo.config),
       linha,
       ordem,
       largura: campo.largura,
@@ -59,14 +69,13 @@ const selecaoEntidade = { Espaco_trabalho_id: true, espacos_trabalho: { select: 
 async function camposVisiveis(tx: Prisma.TransactionClient, entidadeId: bigint) {
   if (!(await travarEntidade(tx, entidadeId, 'compartilhada'))) throw new ErroIntegridade('A entidade não existe mais.');
 
-  return tx.campos_entidade.findMany({ where: { Entidade_id: entidadeId, excluido_em: null }, select: { id: true, nome: true, obrigatorio: true } });
+  return camposDaEntidade(entidadeId, tx);
 }
 
 function concluir(areaId: bigint) {
-  const caminho = `/dashboard/areas/${areaId}/formularios`;
-
-  revalidatePath(caminho);
-  redirect(caminho);
+  // As regras do formulário também mudam a tela de registros (pendências, valores padrão).
+  revalidatePath('/dashboard', 'layout');
+  redirect(`/dashboard/areas/${areaId}/formularios`);
 }
 
 /**

@@ -2,8 +2,10 @@ import 'server-only';
 
 import type { EntidadeDisponivel, FormularioInicial } from '@/components/formularios/construtor-formulario';
 import { prisma } from '@/lib/prisma';
-import type { TipoCampo } from '@/lib/schemas/entidades';
+import { paraAtributos, selecaoAtributos } from '@/lib/registros';
+import { lerFormato, type TipoCampo } from '@/lib/schemas/entidades';
 import type { Largura } from '@/lib/schemas/formularios';
+import { lerConfig, padraoParaTela, regraParaTela } from '@/lib/schemas/regras';
 
 /** Entidades da área, com os campos, no formato que o construtor de formulários usa. */
 export async function entidadesParaConstrutor(areaId: bigint): Promise<EntidadeDisponivel[]> {
@@ -16,7 +18,14 @@ export async function entidadesParaConstrutor(areaId: bigint): Promise<EntidadeD
       campos: {
         where: { excluido_em: null },
         orderBy: { ordem: 'asc' },
-        select: { id: true, nome: true, tipo: true, obrigatorio: true, entidade_destino: { select: { nome: true } } },
+        select: {
+          id: true,
+          nome: true,
+          tipo: true,
+          obrigatorio: true,
+          configuracao: true,
+          entidade_destino: { select: { nome: true, campos: selecaoAtributos } },
+        },
       },
     },
   });
@@ -30,6 +39,8 @@ export async function entidadesParaConstrutor(areaId: bigint): Promise<EntidadeD
       tipo: campo.tipo as TipoCampo,
       obrigatorio: campo.obrigatorio,
       destino: campo.entidade_destino?.nome ?? null,
+      formato: lerFormato(campo.configuracao),
+      atributos: campo.tipo === 'relacionamento' ? paraAtributos(campo.entidade_destino?.campos ?? []) : [],
     })),
   }));
 }
@@ -57,9 +68,12 @@ export async function formularioParaConstrutor(formularioId: bigint, areaId: big
           placeholder: true,
           descricao: true,
           obrigatorio: true,
+          configuracao: true,
           linha: true,
           largura: true,
-          campos_entidade: { select: { nome: true, obrigatorio: true } },
+          campos_entidade: {
+            select: { nome: true, tipo: true, obrigatorio: true, configuracao: true, entidade_destino: { select: { campos: selecaoAtributos } } },
+          },
         },
       },
     },
@@ -72,6 +86,9 @@ export async function formularioParaConstrutor(formularioId: bigint, areaId: big
 
   for (const campo of formulario.campos_formulario) {
     const itens = linhas.get(campo.linha) ?? [];
+    const { tipo, configuracao, entidade_destino } = campo.campos_entidade;
+    const definicao = { tipo: tipo as TipoCampo, formato: lerFormato(configuracao), atributos: paraAtributos(entidade_destino?.campos ?? []) };
+    const { padrao, regras } = lerConfig(campo.configuracao, definicao);
 
     itens.push({
       campoId: campo.Campo_entidade_id.toString(),
@@ -80,6 +97,8 @@ export async function formularioParaConstrutor(formularioId: bigint, areaId: big
       placeholder: campo.placeholder ?? '',
       descricao: campo.descricao ?? '',
       obrigatorio: campo.campos_entidade.obrigatorio || campo.obrigatorio === true,
+      padrao: padraoParaTela(definicao.tipo, padrao),
+      regras: regras.map((regra) => regraParaTela(regra, definicao)),
     });
     linhas.set(campo.linha, itens);
   }

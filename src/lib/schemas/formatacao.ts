@@ -1,5 +1,6 @@
-import type { TipoCampo } from '@/lib/schemas/entidades';
-import { dataValida, lerNumero } from '@/lib/schemas/registros';
+import { dataValida, lerNumero } from '@/lib/formatos';
+import { ehData, ehNumerico, type TipoCampo } from '@/lib/schemas/entidades';
+import { comparavel } from '@/lib/texto';
 import { z } from 'zod';
 
 /**
@@ -90,7 +91,10 @@ export const ROTULOS_OPERADOR_FORMATACAO: Record<OperadorFormatacao, string> = {
 
 export const OPERADORES_FORMATACAO_POR_TIPO: Record<TipoCampo, OperadorFormatacao[]> = {
   numero: ['maior', 'maior_igual', 'menor', 'menor_igual', 'igual', 'diferente', 'entre', 'vazio', 'preenchido'],
+  moeda: ['maior', 'maior_igual', 'menor', 'menor_igual', 'igual', 'diferente', 'entre', 'vazio', 'preenchido'],
+  percentual: ['maior', 'maior_igual', 'menor', 'menor_igual', 'igual', 'diferente', 'entre', 'vazio', 'preenchido'],
   data: ['antes', 'depois', 'igual', 'entre', 'antes_de_hoje', 'hoje', 'vazio', 'preenchido'],
+  data_hora: ['antes', 'depois', 'igual', 'entre', 'antes_de_hoje', 'hoje', 'vazio', 'preenchido'],
   texto: ['contem', 'nao_contem', 'igual', 'comeca_com', 'vazio', 'preenchido'],
   texto_longo: ['contem', 'nao_contem', 'vazio', 'preenchido'],
   booleano: ['sim', 'nao'],
@@ -132,12 +136,12 @@ export function normalizarRegra(regra: RegraFormatacao, tipo: TipoCampo, coluna:
   for (const bruto of brutos) {
     if (!bruto) return { erro: `Preencha o valor da regra da coluna "${coluna}".` };
 
-    if (tipo === 'numero') {
-      const numero = lerNumero(bruto);
+    if (ehNumerico(tipo)) {
+      const numero = lerNumero(bruto, tipo);
 
       if (numero === null) return { erro: `Na coluna "${coluna}", "${bruto}" não é um número.` };
       normalizados.push(String(numero));
-    } else if (tipo === 'data') {
+    } else if (ehData(tipo)) {
       if (!dataValida(bruto)) return { erro: `Na coluna "${coluna}", "${bruto}" não é uma data válida.` };
       normalizados.push(bruto);
     } else normalizados.push(bruto);
@@ -145,13 +149,6 @@ export function normalizarRegra(regra: RegraFormatacao, tipo: TipoCampo, coluna:
 
   return { regra: { ...regra, valor: normalizados[0] ?? null, valor2: normalizados[1] ?? null } };
 }
-
-/** Texto para comparar sem diferenciar maiúsculas nem acentos. */
-const comparavel = (texto: string) =>
-  texto
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase();
 
 /**
  * A regra vale para este valor? `valor` é o conteúdo da célula (o nome exibido, nos
@@ -166,7 +163,7 @@ export function regraSatisfeita(regra: RegraFormatacao, tipo: TipoCampo, valor: 
   if (regra.operador === 'nao') return valor === false;
   if (vazio) return false;
 
-  if (tipo === 'numero') {
+  if (ehNumerico(tipo)) {
     const numero = typeof valor === 'number' ? valor : lerNumero(String(valor));
     const [a, b] = [Number(regra.valor), Number(regra.valor2)];
 
@@ -192,8 +189,9 @@ export function regraSatisfeita(regra: RegraFormatacao, tipo: TipoCampo, valor: 
     }
   }
 
-  if (tipo === 'data') {
-    const data = String(valor);
+  if (ehData(tipo)) {
+    // Data e hora: vale o dia.
+    const data = String(valor).slice(0, 10);
     const [a, b] = [regra.valor ?? '', regra.valor2 ?? ''];
 
     switch (regra.operador) {

@@ -2,6 +2,7 @@
 
 import { criarFormulario, editarFormulario } from '@/app/actions/formularios';
 import { PreviaCampo } from '@/components/formularios/previa-campo';
+import { RegrasCampo, ValorPadrao } from '@/components/formularios/regras-campo';
 import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -9,8 +10,9 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
-import { ROTULOS_TIPO_CAMPO, type TipoCampo } from '@/lib/schemas/entidades';
+import { ROTULOS_TIPO_CAMPO, type FormatoCampo, type TipoCampo } from '@/lib/schemas/entidades';
 import { CLASSES_LARGURA, COLUNAS_GRADE, LARGURAS, maiorLarguraQueCabe, ROTULOS_LARGURA, type Largura } from '@/lib/schemas/formularios';
+import { type Atributo, type RegraValor } from '@/lib/schemas/regras';
 import { cn } from '@/lib/utils_shadcn';
 import {
   DndContext,
@@ -34,11 +36,30 @@ import Link from 'next/link';
 import { useId, useMemo, useState, useTransition } from 'react';
 import { toast } from 'sonner';
 
-export type CampoDisponivel = { id: string; nome: string; tipo: TipoCampo; obrigatorio: boolean; destino: string | null };
+export type CampoDisponivel = {
+  id: string;
+  nome: string;
+  tipo: TipoCampo;
+  obrigatorio: boolean;
+  destino: string | null;
+  formato: FormatoCampo;
+  /** Atributos do objeto que podem ser usados em regras (só em relacionamentos). */
+  atributos: Atributo[];
+};
 
 export type EntidadeDisponivel = { id: string; nome: string; campos: CampoDisponivel[] };
 
-export type ItemLayout = { campoId: string; largura: Largura; rotulo: string; placeholder: string; descricao: string; obrigatorio: boolean };
+export type ItemLayout = {
+  campoId: string;
+  largura: Largura;
+  rotulo: string;
+  placeholder: string;
+  descricao: string;
+  obrigatorio: boolean;
+  /** Valor padrão como se digita ('' = nenhum); datas aceitam `hoje+N` e data e hora, `agora`. */
+  padrao: string;
+  regras: RegraValor[];
+};
 
 /** Formulário já salvo, para abrir o construtor em modo de edição. */
 export type FormularioInicial = { id: string; nome: string; descricao: string; entidadeId: string; linhas: ItemLayout[][] };
@@ -100,6 +121,8 @@ export function ConstrutorFormulario({ areaId, entidades, entidadeInicial, formu
     placeholder: '',
     descricao: '',
     obrigatorio: campo.obrigatorio,
+    padrao: '',
+    regras: [],
   });
 
   const novaLinha = (itens: ItemLayout[]): Linha => ({ id: crypto.randomUUID(), itens });
@@ -232,6 +255,7 @@ export function ConstrutorFormulario({ areaId, entidades, entidadeInicial, formu
           placeholder: item.placeholder,
           descricao: item.descricao,
           obrigatorio: item.obrigatorio,
+          config: { padrao: item.padrao, regras: item.regras },
         }))
       ),
     };
@@ -305,7 +329,7 @@ export function ConstrutorFormulario({ areaId, entidades, entidadeInicial, formu
           onDragStart={aoComecarArrastar}
           onDragEnd={aoSoltar}
           onDragCancel={() => setArrastando(null)}>
-          <div className="grid items-start gap-4 lg:grid-cols-[15rem_minmax(0,1fr)_17rem]">
+          <div className="grid items-start gap-4 lg:grid-cols-[15rem_minmax(0,1fr)_18rem]">
             {/* Campos da entidade ainda fora do formulário */}
             <ListaDisponiveis campos={disponiveis} aoAdicionar={adicionarEmNovaLinha} aoAdicionarTodos={adicionarTodos} desabilitado={salvando} />
 
@@ -354,7 +378,7 @@ export function ConstrutorFormulario({ areaId, entidades, entidadeInicial, formu
             {campoArrastado && (
               <div className="bg-background ring-primary/40 grid w-64 gap-1.5 rounded-lg p-3 shadow-lg ring-2">
                 <span className="text-sm font-medium">{itemArrastado?.rotulo || campoArrastado.nome}</span>
-                <PreviaCampo tipo={campoArrastado.tipo} destino={campoArrastado.destino} />
+                <PreviaCampo tipo={campoArrastado.tipo} destino={campoArrastado.destino} formato={campoArrastado.formato} />
               </div>
             )}
           </DragOverlay>
@@ -537,7 +561,7 @@ function CampoNoFormulario({
         {(campo.obrigatorio || item.obrigatorio) && <span className="text-destructive text-sm leading-snug">*</span>}
       </div>
 
-      <PreviaCampo tipo={campo.tipo} placeholder={item.placeholder} destino={campo.destino} />
+      <PreviaCampo tipo={campo.tipo} placeholder={item.placeholder} destino={campo.destino} formato={campo.formato} padrao={item.padrao} />
       {item.descricao.trim() && <p className="text-muted-foreground text-xs wrap-break-word">{item.descricao}</p>}
     </div>
   );
@@ -665,6 +689,9 @@ function PainelPropriedades({
           {campo.obrigatorio && <span className="text-muted-foreground block text-xs">Definido como obrigatório na entidade.</span>}
         </span>
       </Label>
+
+      <ValorPadrao campo={campo} item={item} aoAlterar={aoAlterar} />
+      <RegrasCampo campo={campo} item={item} aoAlterar={aoAlterar} />
 
       <Button type="button" variant="destructive" size="sm" onClick={aoRemover}>
         <XIcon />

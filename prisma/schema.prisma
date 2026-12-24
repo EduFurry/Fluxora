@@ -32,6 +32,7 @@ model campos_entidade {
   campos_formulario         campos_formulario[]
   registros_relacionamentos registros_relacionamentos[]
   regras_formatacao         regras_formatacao[]
+  registros_indices         registros_indices[]
 
   @@index([Entidade_destino_id], map: "idx_campos_entidade_destino")
   @@index([Entidade_id, ordem], map: "idx_campos_entidade_ordem")
@@ -139,6 +140,7 @@ model registros {
   entidades                                                                          entidades                   @relation(fields: [Entidade_id], references: [id], onDelete: Cascade, map: "fk_registros_entidade")
   registros_relacionamentos_registros_relacionamentos_Registro_destino_idToregistros registros_relacionamentos[] @relation("registros_relacionamentos_Registro_destino_idToregistros")
   registros_relacionamentos_registros_relacionamentos_Registro_origem_idToregistros  registros_relacionamentos[] @relation("registros_relacionamentos_Registro_origem_idToregistros")
+  registros_indices                                                                  registros_indices[]
 
   @@index([Usuario_atualizador_id], map: "idx_registros_atualizador")
   @@index([Usuario_criador_id], map: "idx_registros_criador")
@@ -161,6 +163,30 @@ model registros_relacionamentos {
   @@unique([Campo_entidade_id, Registro_origem_id, Registro_destino_id], map: "uk_relacionamentos")
   @@index([Registro_destino_id], map: "idx_relacionamentos_destino")
   @@index([Registro_origem_id], map: "idx_relacionamentos_origem")
+}
+
+/// Cópia dos valores dos campos marcados como `unico` ou `indexado`, em colunas que o banco
+/// consegue indexar (em `registros.dados`, um JSON, não consegue). Uma linha por campo e registro
+/// com valor; sem valor, não há linha. É derivada: `registros.dados` continua sendo a fonte, e as
+/// duas são gravadas na mesma transação (`src/lib/indices.ts`).
+model registros_indices {
+  Campo_entidade_id BigInt
+  Registro_id       BigInt
+  /// Textos e datas (`AAAA-MM-DD` e `AAAA-MM-DDTHH:MM`: a ordem do texto é a ordem das datas).
+  valor_texto       String?         @db.VarChar(255)
+  /// Número, moeda e percentual.
+  valor_numero      Float?
+  /// SHA-256 do valor normalizado, só em campos únicos. Nulo não conta na chave única.
+  valor_unico       String?         @db.Char(64)
+  campos_entidade   campos_entidade @relation(fields: [Campo_entidade_id], references: [id], onDelete: Cascade, map: "fk_registros_indices_campo")
+  registros         registros       @relation(fields: [Registro_id], references: [id], onDelete: Cascade, map: "fk_registros_indices_registro")
+
+  @@id([Campo_entidade_id, Registro_id])
+  /// O banco recusa valores repetidos em campos únicos, mesmo com gravações simultâneas.
+  @@unique([Campo_entidade_id, valor_unico], map: "uk_registros_indices_unico")
+  @@index([Campo_entidade_id, valor_texto], map: "idx_registros_indices_texto")
+  @@index([Campo_entidade_id, valor_numero], map: "idx_registros_indices_numero")
+  @@index([Registro_id], map: "idx_registros_indices_registro")
 }
 
 model sessoes {

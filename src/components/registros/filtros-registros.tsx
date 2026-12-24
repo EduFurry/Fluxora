@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { hoje, PERIODOS_RAPIDOS } from '@/lib/datas';
+import { ehData, ehNumerico } from '@/lib/schemas/entidades';
 import {
   COLUNAS_SISTEMA,
   condicaoCompleta,
@@ -46,10 +47,12 @@ function paraRascunho(filtros: Filtros): Rascunho {
   };
 }
 
-function paraFiltros({ periodo, condicoes }: Rascunho): Filtros {
+/** As pendências são ligadas por um botão próprio, fora deste formulário: aqui só são mantidas. */
+function paraFiltros({ periodo, condicoes }: Rascunho, pendencias: Filtros['pendencias']): Filtros {
   return {
     periodo: periodo.de || periodo.ate ? { coluna: periodo.coluna, de: periodo.de || null, ate: periodo.ate || null } : null,
     condicoes: condicoes.map(({ uid: _uid, ...condicao }) => condicao),
+    pendencias,
   };
 }
 
@@ -63,9 +66,9 @@ export function FiltrosRegistros({ colunas, aplicados, rotulos, aplicando, aoApl
   const colunaPorChave = new Map(colunas.map((coluna) => [coluna.chave, coluna]));
   const colunasDeData = [
     ...Object.entries(COLUNAS_SISTEMA).map(([valor, rotulo]) => ({ valor, rotulo })),
-    ...colunas.filter((coluna) => coluna.tipo === 'data').map((coluna) => ({ valor: coluna.chave, rotulo: coluna.nome })),
+    ...colunas.filter((coluna) => ehData(coluna.tipo)).map((coluna) => ({ valor: coluna.chave, rotulo: coluna.nome })),
   ];
-  const alterado = !mesmosFiltros(paraFiltros(rascunho), aplicados);
+  const alterado = !mesmosFiltros(paraFiltros(rascunho, aplicados.pendencias), aplicados);
 
   const alterarPeriodo = (mudanca: Partial<Rascunho['periodo']>) => setRascunho((atual) => ({ ...atual, periodo: { ...atual.periodo, ...mudanca } }));
 
@@ -98,7 +101,7 @@ export function FiltrosRegistros({ colunas, aplicados, rotulos, aplicando, aoApl
       return;
     }
 
-    aoAplicar(paraFiltros(rascunho));
+    aoAplicar(paraFiltros(rascunho, aplicados.pendencias));
   }
 
   function restaurarPadrao() {
@@ -222,8 +225,8 @@ function LinhaCondicao({
   function entrada(campo: 'valor' | 'valor2', placeholder: string) {
     const comum = { value: condicao[campo] ?? '', onChange: (e: React.ChangeEvent<HTMLInputElement>) => aoAlterar({ [campo]: e.target.value }) };
 
-    if (coluna.tipo === 'data') return <Input {...comum} type="date" aria-label={placeholder} className="h-7 w-36" />;
-    if (coluna.tipo === 'numero') return <Input {...comum} inputMode="decimal" placeholder={placeholder} aria-label={placeholder} className="h-7 w-28" />;
+    if (ehData(coluna.tipo)) return <Input {...comum} type="date" aria-label={placeholder} className="h-7 w-36" />;
+    if (ehNumerico(coluna.tipo)) return <Input {...comum} inputMode="decimal" placeholder={placeholder} aria-label={placeholder} className="h-7 w-28" />;
 
     return <Input {...comum} placeholder={placeholder} aria-label={placeholder} className="h-7 w-48" maxLength={255} />;
   }
@@ -233,9 +236,9 @@ function LinhaCondicao({
       case 'entre':
         return (
           <>
-            {entrada('valor', coluna.tipo === 'data' ? 'De' : 'Mínimo')}
+            {entrada('valor', ehData(coluna.tipo) ? 'De' : 'Mínimo')}
             <span className="text-muted-foreground text-sm">e</span>
-            {entrada('valor2', coluna.tipo === 'data' ? 'Até' : 'Máximo')}
+            {entrada('valor2', ehData(coluna.tipo) ? 'Até' : 'Máximo')}
           </>
         );
       case 'igual':

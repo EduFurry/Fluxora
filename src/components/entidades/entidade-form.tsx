@@ -1,13 +1,24 @@
 'use client';
 
 import { criarEntidade, editarEntidade } from '@/app/actions/entidades';
+import { Escolha } from '@/components/registros/escolha';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
-import { ROTULOS_TIPO_CAMPO, TIPOS_CAMPO, type TipoCampo } from '@/lib/schemas/entidades';
+import {
+  aceitaIndice,
+  ehNumerico,
+  FORMATO_PADRAO,
+  MAXIMO_CASAS,
+  ROTULOS_TIPO_CAMPO,
+  TIPOS_CAMPO,
+  TIPOS_NUMERICOS,
+  type FormatoCampo,
+  type TipoCampo,
+} from '@/lib/schemas/entidades';
 import { cn } from '@/lib/utils_shadcn';
 import { LoaderCircle, LockIcon, PlusIcon, Trash2Icon, Undo2Icon } from 'lucide-react';
 import Link from 'next/link';
@@ -15,7 +26,17 @@ import { useState, useTransition } from 'react';
 import { toast } from 'sonner';
 
 /** Campo já salvo, para abrir o formulário em modo de edição. */
-export type CampoExistente = { id: string; nome: string; tipo: TipoCampo; obrigatorio: boolean; Entidade_destino_id: string | null; valores: number };
+export type CampoExistente = {
+  id: string;
+  nome: string;
+  tipo: TipoCampo;
+  obrigatorio: boolean;
+  unico: boolean;
+  indexado: boolean;
+  formato: FormatoCampo;
+  Entidade_destino_id: string | null;
+  valores: number;
+};
 
 export type EntidadeExistente = { id: string; nome: string; descricao: string; campos: CampoExistente[] };
 
@@ -26,6 +47,9 @@ type Campo = {
   nome: string;
   tipo: TipoCampo;
   obrigatorio: boolean;
+  unico: boolean;
+  indexado: boolean;
+  formato: FormatoCampo;
   Entidade_destino_id: string | null;
   /** Registros com valor (ou vínculos) neste campo, nos campos já salvos. */
   valores: number;
@@ -42,6 +66,9 @@ const novoCampo = (): Campo => ({
   nome: '',
   tipo: 'texto',
   obrigatorio: false,
+  unico: false,
+  indexado: false,
+  formato: FORMATO_PADRAO,
   Entidade_destino_id: null,
   valores: 0,
   excluir: false,
@@ -75,7 +102,16 @@ export function EntidadeForm({ areaId, destinos, entidade }: Props) {
   function salvar(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
-    const definicao = ({ id, nome, tipo, obrigatorio, Entidade_destino_id }: Campo) => ({ id, nome, tipo, obrigatorio, Entidade_destino_id });
+    const definicao = ({ id, nome, tipo, obrigatorio, unico, indexado, formato, Entidade_destino_id }: Campo) => ({
+      id,
+      nome,
+      tipo,
+      obrigatorio,
+      unico,
+      indexado,
+      formato,
+      Entidade_destino_id,
+    });
 
     startTransition(async () => {
       const resultado = entidade
@@ -127,11 +163,17 @@ export function EntidadeForm({ areaId, destinos, entidade }: Props) {
               ? 'Renomear um campo não afeta os dados: cada campo tem uma identidade própria, independente do nome.'
               : 'Defina as informações que cada registro vai ter.'}
           </p>
+          <p className="text-muted-foreground text-sm">
+            Campos <strong className="font-medium">únicos</strong> não aceitam o mesmo valor em dois registros (vazios podem se repetir). Campos{' '}
+            <strong className="font-medium">indexados</strong> deixam os filtros por eles mais rápidos.
+          </p>
         </div>
 
         <ul className="grid gap-3">
           {campos.map((campo, indice) => {
             const travado = !!campo.id && campo.valores > 0;
+            // Com valores, só dá para trocar entre os tipos numéricos: o número guardado é o mesmo, muda a exibição.
+            const tiposPermitidos = travado && ehNumerico(campo.tipo) ? opcoesTipo.filter((opcao) => ehNumerico(opcao.value)) : opcoesTipo;
             const tipoOriginal = campo.id ? original.get(campo.id)?.tipo : undefined;
 
             if (campo.excluir)
@@ -185,18 +227,22 @@ export function EntidadeForm({ areaId, destinos, entidade }: Props) {
                         Entidade_destino_id: tipo === tipoOriginal ? (original.get(campo.id!)?.Entidade_destino_id ?? null) : null,
                       })
                     }
-                    disabled={salvando || travado}>
+                    disabled={salvando || (travado && !ehNumerico(campo.tipo))}>
                     <SelectTrigger className="w-full" aria-label={`Tipo do campo ${indice + 1}`}>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      {opcoesTipo.map((opcao) => (
+                      {tiposPermitidos.map((opcao) => (
                         <SelectItem key={opcao.value} value={opcao.value}>
                           {opcao.label}
                         </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
+
+                  {ehNumerico(campo.tipo) && (
+                    <FormatoNumerico campo={campo} indice={indice} desabilitado={salvando} aoAlterar={(formato) => alterarCampo(campo.uid, { formato })} />
+                  )}
 
                   {campo.tipo === 'relacionamento' &&
                     (opcoesDestino.length ? (
@@ -206,7 +252,7 @@ export function EntidadeForm({ areaId, destinos, entidade }: Props) {
                         onValueChange={(destino) => alterarCampo(campo.uid, { Entidade_destino_id: destino as string | null })}
                         disabled={salvando || travado}>
                         <SelectTrigger className="w-full" aria-label={`Entidade relacionada do campo ${indice + 1}`}>
-                          <SelectValue placeholder="Relaciona com..." />
+                          <SelectValue placeholder="Qual entidade?" />
                         </SelectTrigger>
                         <SelectContent>
                           {opcoesDestino.map((opcao) => (
@@ -217,21 +263,47 @@ export function EntidadeForm({ areaId, destinos, entidade }: Props) {
                         </SelectContent>
                       </Select>
                     ) : (
-                      <span className="text-muted-foreground text-xs">Crie outra entidade antes para poder relacionar.</span>
+                      <span className="text-muted-foreground text-xs">Crie outra entidade antes para poder usá-la como objeto.</span>
                     ))}
 
                   {travado && (
                     <span className="text-muted-foreground flex items-start gap-1 text-xs">
                       <LockIcon className="mt-0.5 size-3 shrink-0" />
-                      {campo.tipo === 'relacionamento' ? 'Tipo e destino travados: há vínculos.' : 'Tipo travado: há valores cadastrados.'}
+                      {campo.tipo === 'relacionamento'
+                        ? 'Tipo e entidade travados: há vínculos.'
+                        : ehNumerico(campo.tipo)
+                          ? `Há valores cadastrados: só muda entre ${TIPOS_NUMERICOS.map((tipo) => ROTULOS_TIPO_CAMPO[tipo].toLowerCase()).join(', ')}.`
+                          : 'Tipo travado: há valores cadastrados.'}
                     </span>
                   )}
                 </div>
 
-                <Label className="flex h-8 items-center gap-2 font-normal">
-                  <Checkbox checked={campo.obrigatorio} onCheckedChange={(marcado) => alterarCampo(campo.uid, { obrigatorio: marcado })} disabled={salvando} />
-                  Obrigatório
-                </Label>
+                <div className="flex flex-wrap gap-x-4 md:flex-col">
+                  <Label className="flex h-8 items-center gap-2 font-normal">
+                    <Checkbox
+                      checked={campo.obrigatorio}
+                      onCheckedChange={(marcado) => alterarCampo(campo.uid, { obrigatorio: marcado })}
+                      disabled={salvando}
+                    />
+                    Obrigatório
+                  </Label>
+                  {aceitaIndice(campo.tipo) && (
+                    <>
+                      <Label className="flex h-8 items-center gap-2 font-normal">
+                        <Checkbox checked={campo.unico} onCheckedChange={(marcado) => alterarCampo(campo.uid, { unico: marcado })} disabled={salvando} />
+                        Único
+                      </Label>
+                      <Label className="flex h-8 items-center gap-2 font-normal" title={campo.unico ? 'Campos únicos são sempre indexados' : undefined}>
+                        <Checkbox
+                          checked={campo.indexado || campo.unico}
+                          onCheckedChange={(marcado) => alterarCampo(campo.uid, { indexado: marcado })}
+                          disabled={salvando || campo.unico}
+                        />
+                        Indexado
+                      </Label>
+                    </>
+                  )}
+                </div>
 
                 <Button
                   type="button"
@@ -272,5 +344,49 @@ export function EntidadeForm({ areaId, destinos, entidade }: Props) {
         </Link>
       </div>
     </form>
+  );
+}
+
+/** Como o número é exibido na tabela, nos formulários e na exportação. Não altera os valores guardados. */
+function FormatoNumerico({
+  campo,
+  indice,
+  desabilitado,
+  aoAlterar,
+}: {
+  campo: Campo;
+  indice: number;
+  desabilitado: boolean;
+  aoAlterar: (formato: FormatoCampo) => void;
+}) {
+  const automatico = campo.tipo === 'moeda' ? '2 casas decimais' : 'Casas automáticas';
+
+  return (
+    <>
+      {/* {campo.tipo === 'moeda' && (
+        <Escolha
+          itens={MOEDAS.map((moeda) => ({ valor: moeda, rotulo: ROTULOS_MOEDA[moeda] }))}
+          valor={campo.formato.moeda}
+          aoEscolher={(moeda) => aoAlterar({ ...campo.formato, moeda })}
+          rotulo={`Moeda do campo ${indice + 1}`}
+          desabilitado={desabilitado}
+          className="w-full"
+        />
+      )} */}
+      <Escolha
+        itens={[
+          { valor: 'auto', rotulo: automatico },
+          ...Array.from({ length: MAXIMO_CASAS + 1 }, (_, casas) => ({
+            valor: String(casas),
+            rotulo: casas === 0 ? 'Sem casas decimais' : `${casas} ${casas === 1 ? 'casa decimal' : 'casas decimais'}`,
+          })).filter(({ rotulo }) => rotulo !== automatico),
+        ]}
+        valor={campo.formato.casas === null || (campo.tipo === 'moeda' && campo.formato.casas === 2) ? 'auto' : String(campo.formato.casas)}
+        aoEscolher={(casas) => aoAlterar({ ...campo.formato, casas: casas === 'auto' ? null : Number(casas) })}
+        rotulo={`Casas decimais do campo ${indice + 1}`}
+        desabilitado={desabilitado}
+        className="w-full"
+      />
+    </>
   );
 }

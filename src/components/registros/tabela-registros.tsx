@@ -4,6 +4,7 @@ import { excluirRegistros } from '@/app/actions/registros';
 import { formatarCelula, valorDaCelula, valorParaResumo } from '@/components/registros/celulas';
 import { Escolha } from '@/components/registros/escolha';
 import { ExportarRegistros } from '@/components/registros/exportar-registros';
+import { IconeProblemas } from '@/components/registros/icone-problemas';
 import type { ColunaTabela, RegistroTabela } from '@/components/registros/tipos';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -21,6 +22,7 @@ import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, Table
 import { usePreferencia } from '@/hooks/use-preferencia';
 import { hoje } from '@/lib/datas';
 import { FUNCOES_RESUMO, resumir, resumoPadrao, RESUMOS_POR_TIPO, ROTULOS_RESUMO, type FuncaoResumo } from '@/lib/resumo';
+import { ehNumerico } from '@/lib/schemas/entidades';
 import type { Filtros } from '@/lib/schemas/filtros';
 import { estiloDaCelula, type RegraFormatacao } from '@/lib/schemas/formatacao';
 import { MAXIMO_IDS_SELECAO, type Selecao } from '@/lib/schemas/selecao';
@@ -53,6 +55,8 @@ type Props = {
   /** O lote inteiro carregado do banco; a tabela pagina dentro dele. */
   registros: RegistroTabela[];
   regras: RegraFormatacao[];
+  /** Formulário em uso (`chaveLayout`): a tabela aponta o que está em desacordo com ele. */
+  formulario: string | null;
   selecionado: string | null;
   aoSelecionar?: (registro: RegistroTabela) => void;
   carregando: boolean;
@@ -78,6 +82,7 @@ export function TabelaRegistros({
   colunas,
   registros,
   regras,
+  formulario,
   selecionado,
   aoSelecionar,
   carregando,
@@ -174,7 +179,8 @@ export function TabelaRegistros({
           resumir(
             resumos[coluna.chave] ?? resumoPadrao(coluna.tipo),
             coluna.tipo,
-            registros.map((registro) => valorParaResumo(coluna, registro))
+            registros.map((registro) => valorParaResumo(coluna, registro)),
+            coluna.formato
           ),
         ])
       ),
@@ -193,13 +199,14 @@ export function TabelaRegistros({
             ? resumir(
                 funcao,
                 coluna.tipo,
-                linhas.map((registro) => valorParaResumo(coluna, registro))
+                linhas.map((registro) => valorParaResumo(coluna, registro)),
+                coluna.formato
               )
             : resumoDoLote.get(coluna.chave);
 
           return (
-            <TableCell key={coluna.chave} className={cn('align-top', coluna.tipo === 'numero' && 'text-right')}>
-              <div className={cn('flex items-center gap-1.5', coluna.tipo === 'numero' && 'justify-end')}>
+            <TableCell key={coluna.chave} className={cn('align-top', ehNumerico(coluna.tipo) && 'text-right')}>
+              <div className={cn('flex items-center gap-1.5', ehNumerico(coluna.tipo) && 'justify-end')}>
                 {comEscolha ? (
                   <Escolha
                     itens={RESUMOS_POR_TIPO[coluna.tipo].map((item) => ({ valor: item, rotulo: ROTULOS_RESUMO[item] }))}
@@ -216,7 +223,7 @@ export function TabelaRegistros({
             </TableCell>
           );
         })}
-        <TableCell colSpan={2} />
+        <TableCell colSpan={3} />
       </TableRow>
     );
   }
@@ -288,7 +295,7 @@ export function TabelaRegistros({
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead className="w-20">
+              <TableHead className="w-24">
                 <div className="flex items-center gap-0.5">
                   <Checkbox
                     checked={todosDaPagina}
@@ -325,17 +332,19 @@ export function TabelaRegistros({
                 </div>
               </TableHead>
               {colunas.map((coluna) => (
-                <TableHead key={coluna.chave} className={cn(coluna.tipo === 'numero' && 'text-right')}>
+                <TableHead key={coluna.chave} className={cn(ehNumerico(coluna.tipo) && 'text-right')}>
                   {coluna.nome}
                 </TableHead>
               ))}
               <TableHead className="text-right">Cadastrado em</TableHead>
               <TableHead className="text-right">Atualizado em</TableHead>
+              <TableHead>Atualizado por</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {daPagina.map((registro, indice) => {
               const ativo = registro.id === selecionado;
+              const problemas = Object.values((formulario && registro.pendencias[formulario]) || {});
 
               return (
                 <TableRow
@@ -357,14 +366,22 @@ export function TabelaRegistros({
                   )}>
                   {/* Marcar a linha não abre a edição. */}
                   <TableCell onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
-                    <label className="text-muted-foreground flex cursor-pointer items-center justify-between gap-2 text-xs tabular-nums">
-                      <Checkbox
-                        checked={marcado(registro.id)}
-                        onCheckedChange={() => alternar(registro.id)}
-                        aria-label={`Selecionar linha ${inicio + indice + 1}`}
-                      />
-                      {inicio + indice + 1}
-                    </label>
+                    <div className="flex items-center gap-1">
+                      <label className="text-muted-foreground flex flex-1 cursor-pointer items-center justify-between gap-2 text-xs tabular-nums">
+                        <Checkbox
+                          checked={marcado(registro.id)}
+                          onCheckedChange={() => alternar(registro.id)}
+                          aria-label={`Selecionar linha ${inicio + indice + 1}`}
+                        />
+                        {inicio + indice + 1}
+                      </label>
+                      {/* Espaço sempre reservado, para os números das linhas ficarem alinhados. */}
+                      <span className="flex w-3.5 shrink-0">
+                        {problemas.length > 0 && (
+                          <IconeProblemas titulo="Precisa de alteração" problemas={problemas} aoClicar={aoSelecionar && (() => aoSelecionar(registro))} />
+                        )}
+                      </span>
+                    </div>
                   </TableCell>
                   {colunas.map((coluna) => {
                     const valor = valorDaCelula(coluna, registro);
@@ -374,15 +391,16 @@ export function TabelaRegistros({
                         key={coluna.chave}
                         className={cn(
                           'max-w-64 truncate',
-                          coluna.tipo === 'numero' && 'text-right tabular-nums',
+                          ehNumerico(coluna.tipo) && 'text-right tabular-nums',
                           estiloDaCelula(regrasPorChave.get(coluna.chave), coluna.tipo, valor, hojeTexto)
                         )}>
-                        {formatarCelula(coluna.tipo === 'relacionamento' ? 'texto' : coluna.tipo, valor)}
+                        {formatarCelula(coluna.tipo === 'relacionamento' ? 'texto' : coluna.tipo, valor, coluna.formato)}
                       </TableCell>
                     );
                   })}
                   <TableCell className="text-muted-foreground text-right tabular-nums">{registro.criadoEm}</TableCell>
                   <TableCell className="text-muted-foreground text-right tabular-nums">{registro.atualizadoEm}</TableCell>
+                  <TableCell className="text-muted-foreground max-w-48 truncate">{registro.atualizadoPor}</TableCell>
                 </TableRow>
               );
             })}

@@ -1,4 +1,4 @@
-import type { TipoCampo } from '@/lib/schemas/entidades';
+import type { FormatoCampo, TipoCampo } from '@/lib/schemas/entidades';
 import type { Largura } from '@/lib/schemas/formularios';
 import type { RegraCampo } from '@/lib/schemas/registros';
 
@@ -8,6 +8,8 @@ export type CampoPreenchimento = RegraCampo & {
   largura: Largura;
   placeholder: string;
   descricao: string;
+  /** Valor padrão guardado (ver `padraoParaEntrada`), ou `null`. */
+  padrao: string | null;
   /** Entidade de destino, nos campos de relacionamento. */
   destinoId: string | null;
   destinoNome: string | null;
@@ -16,7 +18,10 @@ export type CampoPreenchimento = RegraCampo & {
 /** Formulário pronto para preencher. `id` nulo = layout padrão (a entidade ainda não tem formulário). */
 export type LayoutPreenchimento = { id: string | null; nome: string; descricao: string; linhas: CampoPreenchimento[][] };
 
-export type ColunaTabela = { chave: string; nome: string; tipo: TipoCampo };
+/** Identifica o formulário na tela e no filtro de pendências. */
+export const chaveLayout = (layout: Pick<LayoutPreenchimento, 'id'>) => layout.id ?? 'padrao';
+
+export type ColunaTabela = { chave: string; nome: string; tipo: TipoCampo; formato: FormatoCampo };
 
 export type RelacionamentoTabela = { id: string; rotulo: string };
 
@@ -28,6 +33,12 @@ export type RegistroTabela = {
   relacionamentos: Record<string, RelacionamentoTabela>;
   criadoEm: string;
   atualizadoEm: string;
+  /** Última pessoa que cadastrou ou alterou o registro. */
+  atualizadoPor: string;
+  /** Dias (`AAAA-MM-DD`) em que foi cadastrado e alterado pela última vez. */
+  dias: string[];
+  /** O que precisa de correção: formulário (`chaveLayout`) → chave do campo → problema. Só formulários com problemas. */
+  pendencias: Record<string, Record<string, string>>;
 };
 
 /** Lote carregado do banco (a tabela pagina dentro dele) e o tamanho do resultado inteiro. */

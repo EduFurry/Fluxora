@@ -4,6 +4,7 @@ import type { Prisma } from '@/../prisma/prisma/client';
 import type { EstadoAcao } from '@/app/actions/areas';
 import { papelNaArea, papelNaEntidade } from '@/lib/acesso';
 import { verifySession } from '@/lib/dal';
+import { apagarIndices, type CampoIndexavel, refazerIndices } from '@/lib/indices';
 import {
   camposComValores,
   camposQueApontamPara,
@@ -18,13 +19,32 @@ import {
 } from '@/lib/integridade';
 import { prisma } from '@/lib/prisma';
 import { parseId } from '@/lib/schemas/comum';
-import { edicaoEntidadeSchema, novaEntidadeSchema } from '@/lib/schemas/entidades';
+import {
+  aceitaIndice,
+  edicaoEntidadeSchema,
+  ehNumerico,
+  type FormatoCampo,
+  novaEntidadeSchema,
+  type TipoCampo,
+  tiposCompativeis,
+} from '@/lib/schemas/entidades';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { randomUUID } from 'node:crypto';
 
 const SEM_PERMISSAO = 'Você não tem permissão para alterar esta entidade.';
+/** Refazer os índices de uma entidade grande pode levar mais que os 5 s padrão de uma transação. */
+const TEMPO_LIMITE = { tempoLimite: 120_000 };
 const TELA_DESATUALIZADA = 'A entidade foi alterada em outra tela. Recarregue a página e tente de novo.';
+
+/** Formato de exibição para gravar em `configuracao`: só os tipos numéricos têm. */
+const configuracaoDoCampo = ({ tipo, formato }: { tipo: TipoCampo; formato: FormatoCampo }) => (ehNumerico(tipo) ? JSON.stringify(formato) : null);
+
+/** Unicidade e índice, descartados nos tipos que não os aceitam. */
+const indicesDoCampo = ({ tipo, unico, indexado }: { tipo: TipoCampo; unico: boolean; indexado: boolean }) => ({
+  unico: unico && aceitaIndice(tipo),
+  indexado: indexado && aceitaIndice(tipo),
+});
 
 type CampoInformado = { tipo: string; Entidade_destino_id?: string | null };
 
@@ -90,6 +110,8 @@ export async function criarEntidade(dados: unknown): Promise<EstadoAcao> {
             chave: randomUUID(),
             tipo: campo.tipo,
             obrigatorio: campo.obrigatorio,
+            ...indicesDoCampo(campo),
+            configuracao: configuracaoDoCampo(campo),
             Entidade_destino_id: destinos[ordem],
             ordem,
           })),
@@ -130,6 +152,8 @@ async function incluirNosFormularios(tx: Prisma.TransactionClient, entidadeId: b
  * - Campos novos ganham um UUID novo, mesmo que tenham o nome de um campo excluído.
  * - Excluir um campo = ocultá-lo: definição, chave e valores ficam guardados; ele sai dos formulários.
  * - O tipo de um campo com valores, e o destino de um relacionamento com vínculos, não mudam.
+ *   Exceção: número, moeda e percentual trocam entre si (o valor guardado é o mesmo número).
+ * - Mudar "único" ou "indexado" refaz os índices do campo. Um campo com valores repetidos não vira único.
  * - Campo que passa a ser obrigatório entra nos formulários que ainda não o têm.
  *
  * Tudo numa transação com a entidade travada em modo exclusivo: nenhuma gravação de
@@ -155,7 +179,7 @@ export async function editarEntidade(entidadeIdTexto: unknown, dados: unknown): 
 
       const atuais = await tx.campos_entidade.findMany({
         where: { Entidade_id: entidadeId, excluido_em: null },
-        select: { id: true, chave: true, nome: true, tipo: true, obrigatorio: true, Entidade_destino_id: true },
+        select: { id: true, chave: true, nome: true, tipo: true, obrigatorio: true, unico: true, indexado: true, Entidade_destino_id: true },
       });
       const visiveis = new Map(atuais.map((campo) => [campo.id.toString(), campo]));
       const informados = [...campos.flatMap((campo) => (campo.id ? [campo.id] : [])), ...excluir];
@@ -169,7 +193,7 @@ export async function editarEntidade(entidadeIdTexto: unknown, dados: unknown): 
       if (!destinos) throw new ErroIntegridade('Uma das entidades relacionadas não existe ou não pertence a você.');
 
       // Mudanças que exigem campo sem valores.
-      const mudaTipo = (i: number) => visiveis.get(campos[i].id!)!.tipo !== campos[i].tipo;
+      const mudaTipo = (i: number) => !tiposCompativeis(visiveis.get(campos[i].id!)!.tipo as TipoCampo, campos[i].tipo);
       const mudaDestino = (i: number) => campos[i].tipo === 'relacionamento' && visiveis.get(campos[i].id!)!.Entidade_destino_id !== destinos[i];
       const sensiveis = campos.flatMap((campo, i) => (campo.id && (mudaTipo(i) || mudaDestino(i)) ? [i] : []));
       const comValores = await camposComValores(
@@ -195,17 +219,30 @@ export async function editarEntidade(entidadeIdTexto: unknown, dados: unknown): 
       if (idsExcluir.length) {
         await tx.campos_entidade.updateMany({ where: { id: { in: idsExcluir } }, data: { excluido_em: new Date() } });
         await tx.campos_formulario.deleteMany({ where: { Campo_entidade_id: { in: idsExcluir } } });
+        await apagarIndices(tx, idsExcluir);
       }
 
       // Apresentação que deixa de fazer sentido: formatação de campos ocultos ou que mudaram de tipo.
-      const semFormatacao = [...idsExcluir, ...sensiveis.filter(mudaTipo).map((i) => visiveis.get(campos[i].id!)!.id)];
+      const trocaramTipo = sensiveis.filter(mudaTipo).map((i) => visiveis.get(campos[i].id!)!.id);
+      const semFormatacao = [...idsExcluir, ...trocaramTipo];
 
       if (semFormatacao.length) await tx.regras_formatacao.deleteMany({ where: { Campo_entidade_id: { in: semFormatacao } } });
+      // Regras e valor padrão dos formulários também eram do tipo antigo.
+      if (trocaramTipo.length) await tx.campos_formulario.updateMany({ where: { Campo_entidade_id: { in: trocaramTipo } }, data: { configuracao: null } });
 
       const novosObrigatorios: bigint[] = [];
+      const reindexar: CampoIndexavel[] = [];
 
       for (const [ordem, campo] of campos.entries()) {
-        const definicao = { nome: campo.nome, tipo: campo.tipo, obrigatorio: campo.obrigatorio, Entidade_destino_id: destinos[ordem], ordem };
+        const definicao = {
+          nome: campo.nome,
+          tipo: campo.tipo,
+          obrigatorio: campo.obrigatorio,
+          ...indicesDoCampo(campo),
+          configuracao: configuracaoDoCampo(campo),
+          Entidade_destino_id: destinos[ordem],
+          ordem,
+        };
 
         if (campo.id) {
           const atual = visiveis.get(campo.id)!;
@@ -213,6 +250,7 @@ export async function editarEntidade(entidadeIdTexto: unknown, dados: unknown): 
           // A chave nunca é alterada aqui.
           await tx.campos_entidade.update({ where: { id: atual.id }, data: definicao });
           if (campo.obrigatorio && !atual.obrigatorio) novosObrigatorios.push(atual.id);
+          if (definicao.unico !== atual.unico || definicao.indexado !== atual.indexado) reindexar.push({ ...definicao, id: atual.id, chave: atual.chave });
         } else {
           const criado = await tx.campos_entidade.create({ data: { ...definicao, Entidade_id: entidadeId, chave: randomUUID() }, select: { id: true } });
 
@@ -220,10 +258,12 @@ export async function editarEntidade(entidadeIdTexto: unknown, dados: unknown): 
         }
       }
 
+      await refazerIndices(tx, entidadeId, reindexar);
+
       if (novosObrigatorios.length) await incluirNosFormularios(tx, entidadeId, novosObrigatorios);
 
       await tx.entidades.update({ where: { id: entidadeId }, data: { nome, descricao } });
-    });
+    }, TEMPO_LIMITE);
   } catch (erro) {
     if (erro instanceof ErroIntegridade) return { erro: erro.message };
     if (conflitoDeConcorrencia(erro)) return { erro: MENSAGEM_CONFLITO };

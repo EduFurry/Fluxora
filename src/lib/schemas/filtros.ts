@@ -1,6 +1,6 @@
 import { hoje, mesDe } from '@/lib/datas';
-import type { TipoCampo } from '@/lib/schemas/entidades';
-import { dataValida, lerNumero } from '@/lib/schemas/registros';
+import { dataValida, lerNumero } from '@/lib/formatos';
+import { ehData, ehNumerico, type TipoCampo } from '@/lib/schemas/entidades';
 import { z } from 'zod';
 
 /**
@@ -35,7 +35,10 @@ export const OPERADORES_FILTRO_POR_TIPO: Record<TipoCampo, OperadorFiltro[]> = {
   texto: ['contem', 'nao_contem', 'igual', 'vazio', 'preenchido'],
   texto_longo: ['contem', 'nao_contem', 'vazio', 'preenchido'],
   numero: ['entre', 'igual', 'vazio', 'preenchido'],
+  moeda: ['entre', 'igual', 'vazio', 'preenchido'],
+  percentual: ['entre', 'igual', 'vazio', 'preenchido'],
   data: ['entre', 'igual', 'vazio', 'preenchido'],
+  data_hora: ['entre', 'igual', 'vazio', 'preenchido'],
   booleano: ['sim', 'nao'],
   relacionamento: ['algum_de', 'vazio', 'preenchido'],
 };
@@ -62,14 +65,22 @@ const periodoSchema = z.object({ coluna: z.string().max(36), de: dataSchema.null
 
 export type PeriodoFiltro = z.infer<typeof periodoSchema>;
 
-export const filtrosSchema = z.object({ periodo: periodoSchema.nullable(), condicoes: z.array(condicaoSchema).max(20) });
+export const filtrosSchema = z.object({
+  periodo: periodoSchema.nullable(),
+  condicoes: z.array(condicaoSchema).max(20),
+  /** Só registros em desacordo com as regras deste formulário (ID, ou `padrao` sem formulário). */
+  pendencias: z.string().max(20).nullable().default(null),
+});
 
 export type Filtros = z.infer<typeof filtrosSchema>;
 
 export const PARAMETRO_FILTROS = 'filtros';
 
 /** Período padrão: o mês atual pela data de cadastro. */
-export const filtrosPadrao = (dia = hoje()): Filtros => ({ periodo: { coluna: 'criado_em', ...mesDe(dia) }, condicoes: [] });
+export const filtrosPadrao = (dia = hoje()): Filtros => ({ periodo: { coluna: 'criado_em', ...mesDe(dia) }, condicoes: [], pendencias: null });
+
+/** Todas as pendências de um formulário, de qualquer período. */
+export const filtrosDePendencias = (formulario: string): Filtros => ({ periodo: null, condicoes: [], pendencias: formulario });
 
 /** Lê os filtros da URL; `null` se ausentes ou inválidos (vale o padrão). */
 export function decodificarFiltros(texto: string | undefined): Filtros | null {
@@ -87,7 +98,7 @@ export function decodificarFiltros(texto: string | undefined): Filtros | null {
 /** Condição com o que precisa para ser aplicada (ex.: "entre" com ao menos um limite válido). */
 export function condicaoCompleta(condicao: CondicaoFiltro, tipo: TipoCampo) {
   const preenchido = (valor?: string) => !!valor?.trim();
-  const valido = (valor?: string) => (tipo === 'numero' ? lerNumero(valor ?? '') !== null : tipo === 'data' ? dataValida(valor ?? '') : preenchido(valor));
+  const valido = (valor?: string) => (ehNumerico(tipo) ? lerNumero(valor ?? '', tipo) !== null : ehData(tipo) ? dataValida(valor ?? '') : preenchido(valor));
 
   switch (condicao.op) {
     case 'entre':
@@ -113,7 +124,7 @@ export function sanitizarFiltros(filtros: Filtros, colunas: { chave: string; tip
   const tipoPorChave = new Map(colunas.map((coluna) => [coluna.chave, coluna.tipo]));
   const { periodo } = filtros;
   const periodoValido =
-    periodo && (periodo.de || periodo.ate) && (ehColunaSistema(periodo.coluna) || tipoPorChave.get(periodo.coluna) === 'data') ? periodo : null;
+    periodo && (periodo.de || periodo.ate) && (ehColunaSistema(periodo.coluna) || ehData(tipoPorChave.get(periodo.coluna) ?? 'texto')) ? periodo : null;
 
   return {
     periodo: periodoValido,
@@ -122,6 +133,7 @@ export function sanitizarFiltros(filtros: Filtros, colunas: { chave: string; tip
 
       return !!tipo && OPERADORES_FILTRO_POR_TIPO[tipo].includes(condicao.op) && condicaoCompleta(condicao, tipo);
     }),
+    pendencias: filtros.pendencias,
   };
 }
 

@@ -58,6 +58,11 @@ export function violouChaveEstrangeira(erro: unknown) {
   return typeof erro === 'object' && erro !== null && 'code' in erro && erro.code === 'P2003';
 }
 
+/** O banco recusou a gravação por chave única (outro registro já tem o valor). */
+export function violouUnicidade(erro: unknown) {
+  return typeof erro === 'object' && erro !== null && 'code' in erro && erro.code === 'P2002';
+}
+
 /**
  * Trava a linha da entidade até o fim da transação.
  * `compartilhada` para gravar registros; `exclusiva` para mudar a estrutura.

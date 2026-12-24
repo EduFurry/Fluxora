@@ -1,8 +1,11 @@
-import type { TipoCampo } from '@/lib/schemas/entidades';
+import { hoje } from '@/lib/datas';
+import { dataHoraValida, dataValida, lerNumero, numeroParaTela } from '@/lib/formatos';
+import { ehNumerico, type TipoCampo } from '@/lib/schemas/entidades';
+import { type CampoComRegras, estaVazio, problemaDoValor } from '@/lib/schemas/regras';
 import { z } from 'zod';
 
 /** Regra de preenchimento de um campo, já combinando a entidade e o formulário. */
-export type RegraCampo = { chave: string; rotulo: string; tipo: TipoCampo; obrigatorio: boolean };
+export type RegraCampo = CampoComRegras & { chave: string; obrigatorio: boolean };
 
 /** Valor como está no formulário: texto em quase tudo; sim/não é booleano. */
 export type ValorEntrada = string | boolean;
@@ -10,37 +13,61 @@ export type ValorEntrada = string | boolean;
 export type ValoresEntrada = Record<string, ValorEntrada>;
 
 /**
- * Valor validado e normalizado. Número vira `number`; data fica `AAAA-MM-DD`;
+ * Valor validado e normalizado. Número, moeda e percentual viram `number` (15% = 15);
+ * data fica `AAAA-MM-DD`; data e hora, `AAAA-MM-DDTHH:MM` (hora local);
  * relacionamento é o ID do registro de destino (texto); vazio vira `null`.
  */
 export type ValorRegistro = string | number | boolean | null;
 
 const LIMITES_TEXTO: Partial<Record<TipoCampo, number>> = { texto: 255, texto_longo: 10_000 };
 
-/** Lê um número digitado: aceita "1234.5", "1234,5" e "1.234,5". Retorna `null` se não for número. */
-export function lerNumero(texto: string): number | null {
-  const semEspacos = texto.replace(/\s/g, '');
-  const normalizado = semEspacos.includes(',') ? semEspacos.replace(/\./g, '').replace(',', '.') : semEspacos;
+/** Dias aceitos como "hoje" ao conferir cada campo, pela chave (ver `problemaDoValor`). */
+export type DiasDoCampo = (chave: string) => string[];
 
-  if (!/^-?\d+(\.\d+)?$/.test(normalizado)) return null;
+/**
+ * Valor original de um registro em edição. Um valor que não mudou pode ser conferido também
+ * contra os dias em que o registro foi salvo: editar a observação de um pedido antigo não
+ * obriga a mexer na data de entrega que já passou.
+ */
+export const diasDaEdicao =
+  (entradas: Record<string, unknown>, originais: Record<string, unknown> | null, diasSalvos: string[]): DiasDoCampo =>
+  (chave) =>
+    originais && (entradas[chave] || '') === (originais[chave] || '') ? [hoje(), ...diasSalvos] : [hoje()];
 
-  const numero = Number(normalizado);
+/** Problema do valor em relação ao tipo do campo (não às regras), ou `null`. */
+function erroDoTipo(rotulo: string, tipo: TipoCampo, valor: string | number | null): string | null {
+  if (ehNumerico(tipo)) return valor === null ? `"${rotulo}" precisa ser um número.` : null;
 
-  return Number.isFinite(numero) ? numero : null;
+  const texto = String(valor);
+
+  switch (tipo) {
+    case 'data':
+      return dataValida(texto) ? null : `"${rotulo}" precisa ser uma data válida.`;
+    case 'data_hora':
+      return dataHoraValida(texto) ? null : `"${rotulo}" precisa ser uma data e hora válidas.`;
+    case 'relacionamento':
+      return /^[1-9]\d{0,18}$/.test(texto) ? null : `Escolha um registro válido em "${rotulo}".`;
+    default: {
+      const limite = LIMITES_TEXTO[tipo] ?? 255;
+
+      return texto.length > limite ? `"${rotulo}" passa do limite de ${limite} caracteres.` : null;
+    }
+  }
 }
 
-/** Confere se o texto é uma data real no formato `AAAA-MM-DD` (o do `<input type="date">`). */
-export function dataValida(texto: string) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(texto)) return false;
+function schemaDoCampo(campo: RegraCampo, dias: string[]) {
+  const { rotulo, tipo, obrigatorio } = campo;
 
-  const data = new Date(`${texto}T00:00:00Z`);
-
-  return !Number.isNaN(data.getTime()) && data.toISOString().startsWith(texto);
-}
-
-function schemaDoCampo({ rotulo, tipo, obrigatorio }: RegraCampo) {
   // Sim/não sempre tem valor: desmarcado é "não".
-  if (tipo === 'booleano') return z.boolean(`Valor inválido em "${rotulo}".`).default(false);
+  if (tipo === 'booleano')
+    return z
+      .boolean(`Valor inválido em "${rotulo}".`)
+      .default(false)
+      .superRefine((valor, ctx) => {
+        const problema = problemaDoValor(campo, valor, dias);
+
+        if (problema) ctx.addIssue({ code: 'custom', message: problema });
+      });
 
   return z
     .string(`Valor inválido em "${rotulo}".`)
@@ -54,35 +81,54 @@ function schemaDoCampo({ rotulo, tipo, obrigatorio }: RegraCampo) {
         return null;
       }
 
-      switch (tipo) {
-        case 'numero': {
-          const numero = lerNumero(texto);
+      const valor = ehNumerico(tipo) ? lerNumero(texto, tipo) : texto;
+      const invalido = erroDoTipo(rotulo, tipo, valor);
 
-          if (numero === null) erro(`"${rotulo}" precisa ser um número.`);
-          return numero;
-        }
-        case 'data':
-          if (!dataValida(texto)) erro(`"${rotulo}" precisa ser uma data válida.`);
-          return texto;
-        case 'relacionamento':
-          if (!/^[1-9]\d{0,18}$/.test(texto)) erro(`Escolha um registro válido em "${rotulo}".`);
-          return texto;
-        default: {
-          const limite = LIMITES_TEXTO[tipo] ?? 255;
-
-          if (texto.length > limite) erro(`"${rotulo}" passa do limite de ${limite} caracteres.`);
-          return texto;
-        }
+      if (invalido) {
+        erro(invalido);
+        return null;
       }
+
+      const problema = problemaDoValor(campo, valor, dias);
+
+      if (problema) erro(problema);
+
+      return valor;
     });
 }
 
 /**
  * Monta o schema zod de um registro a partir das regras dos campos do formulário.
- * Chaves que não estão no formulário são descartadas.
+ * Chaves que não estão no formulário são descartadas. As regras sobre atributos de objetos
+ * precisam dos dados do registro escolhido e são conferidas à parte, no servidor.
  */
-export function montarSchemaRegistro(regras: RegraCampo[]) {
-  return z.object(Object.fromEntries(regras.map((regra) => [regra.chave, schemaDoCampo(regra)])));
+export function montarSchemaRegistro(regras: RegraCampo[], dias: DiasDoCampo = () => [hoje()]) {
+  return z.object(Object.fromEntries(regras.map((regra) => [regra.chave, schemaDoCampo(regra, dias(regra.chave))])));
+}
+
+/**
+ * O que um registro já salvo tem em desacordo com o formulário (obrigatoriedade e regras),
+ * pela chave do campo. Vazio = nada a corrigir. `objetos` traz os valores do registro
+ * escolhido em cada campo de objeto.
+ */
+export function pendenciasDoRegistro(
+  campos: RegraCampo[],
+  valores: Record<string, unknown>,
+  objetos: Record<string, Record<string, unknown>>,
+  dias: string[]
+): Record<string, string> {
+  const pendencias: Record<string, string> = {};
+
+  for (const campo of campos) {
+    const objeto = objetos[campo.chave];
+    const valor = campo.tipo === 'relacionamento' ? (objeto ? 'escolhido' : null) : valores[campo.chave];
+    const problema =
+      campo.obrigatorio && campo.tipo !== 'booleano' && estaVazio(valor) ? `Preencha "${campo.rotulo}".` : problemaDoValor(campo, valor, dias, objeto);
+
+    if (problema) pendencias[campo.chave] = problema;
+  }
+
+  return pendencias;
 }
 
 /** Primeira mensagem de erro de cada campo, pela chave. */
@@ -102,7 +148,7 @@ export function errosPorCampo(erro: z.ZodError): Record<string, string> {
 export function valorParaEntrada(tipo: TipoCampo, valor: unknown): ValorEntrada {
   if (tipo === 'booleano') return valor === true;
   if (valor === null || valor === undefined) return '';
-  if (tipo === 'numero' && typeof valor === 'number') return String(valor).replace('.', ',');
+  if (typeof valor === 'number') return numeroParaTela(valor);
 
   return String(valor);
 }

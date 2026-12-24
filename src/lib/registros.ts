@@ -4,8 +4,9 @@ import type { Prisma } from '@/../prisma/prisma/client';
 import type { CampoPreenchimento, LayoutPreenchimento } from '@/components/registros/tipos';
 import type { Banco } from '@/lib/integridade';
 import { prisma } from '@/lib/prisma';
-import type { TipoCampo } from '@/lib/schemas/entidades';
+import { type FormatoCampo, lerFormato, type TipoCampo } from '@/lib/schemas/entidades';
 import { COLUNAS_GRADE, type Largura } from '@/lib/schemas/formularios';
+import { type Atributo, lerConfig } from '@/lib/schemas/regras';
 
 export type CampoEntidade = {
   id: bigint;
@@ -13,8 +14,13 @@ export type CampoEntidade = {
   nome: string;
   tipo: TipoCampo;
   obrigatorio: boolean;
+  unico: boolean;
+  indexado: boolean;
   Entidade_destino_id: bigint | null;
   destinoNome: string | null;
+  formato: FormatoCampo;
+  /** Campos simples e visíveis da entidade de destino (só em relacionamentos), usados nas regras do objeto. */
+  atributos: Atributo[];
 };
 
 /** Lê `registros.dados`; qualquer coisa que não seja um objeto JSON vira `{}`. */
@@ -28,15 +34,42 @@ export function lerDados(texto: string): Record<string, unknown> {
   }
 }
 
+/** Campos de uma entidade de destino que podem ser usados em regras de objeto. */
+export const selecaoAtributos = {
+  where: { excluido_em: null, tipo: { not: 'relacionamento' } },
+  orderBy: [{ ordem: 'asc' }, { id: 'asc' }],
+  select: { chave: true, nome: true, tipo: true, configuracao: true },
+} satisfies Prisma.entidades$camposArgs;
+
+export const paraAtributos = (campos: { chave: string; nome: string; tipo: string; configuracao: string | null }[]): Atributo[] =>
+  campos.map(({ chave, nome, tipo, configuracao }) => ({ chave, nome, tipo: tipo as TipoCampo, formato: lerFormato(configuracao) }));
+
 /** Campos visíveis da entidade (os excluídos ficam ocultos), na ordem definida pelo dono. */
 export async function camposDaEntidade(entidadeId: bigint, db: Banco = prisma): Promise<CampoEntidade[]> {
   const campos = await db.campos_entidade.findMany({
     where: { Entidade_id: entidadeId, excluido_em: null },
     orderBy: [{ ordem: 'asc' }, { id: 'asc' }],
-    select: { id: true, chave: true, nome: true, tipo: true, obrigatorio: true, Entidade_destino_id: true, entidade_destino: { select: { nome: true } } },
+    select: {
+      id: true,
+      chave: true,
+      nome: true,
+      tipo: true,
+      obrigatorio: true,
+      unico: true,
+      indexado: true,
+      configuracao: true,
+      Entidade_destino_id: true,
+      entidade_destino: { select: { nome: true, campos: selecaoAtributos } },
+    },
   });
 
-  return campos.map(({ entidade_destino, ...campo }) => ({ ...campo, tipo: campo.tipo as TipoCampo, destinoNome: entidade_destino?.nome ?? null }));
+  return campos.map(({ entidade_destino, configuracao, ...campo }) => ({
+    ...campo,
+    tipo: campo.tipo as TipoCampo,
+    formato: lerFormato(configuracao),
+    destinoNome: entidade_destino?.nome ?? null,
+    atributos: campo.tipo === 'relacionamento' ? paraAtributos(entidade_destino?.campos ?? []) : [],
+  }));
 }
 
 function paraPreenchimento(campo: CampoEntidade, apresentacao: Partial<CampoPreenchimento> = {}): CampoPreenchimento {
@@ -46,6 +79,10 @@ function paraPreenchimento(campo: CampoEntidade, apresentacao: Partial<CampoPree
     tipo: campo.tipo,
     rotulo: campo.nome,
     obrigatorio: campo.obrigatorio,
+    formato: campo.formato,
+    regras: [],
+    atributos: campo.atributos,
+    padrao: null,
     largura: 12,
     placeholder: '',
     descricao: '',
@@ -88,7 +125,7 @@ const selecaoFormulario = {
   descricao: true,
   campos_formulario: {
     orderBy: [{ linha: 'asc' }, { ordem: 'asc' }],
-    select: { Campo_entidade_id: true, rotulo: true, placeholder: true, descricao: true, obrigatorio: true, linha: true, largura: true },
+    select: { Campo_entidade_id: true, rotulo: true, placeholder: true, descricao: true, obrigatorio: true, configuracao: true, linha: true, largura: true },
   },
 } satisfies Prisma.formulariosSelect;
 
@@ -102,6 +139,7 @@ type FormularioSalvo = {
     placeholder: string | null;
     descricao: string | null;
     obrigatorio: boolean | null;
+    configuracao: string | null;
     linha: number;
     largura: number;
   }[];
@@ -125,6 +163,7 @@ function montarLayout(formulario: FormularioSalvo, campos: CampoEntidade[]): Lay
         descricao: item.descricao ?? '',
         // O formulário só pode endurecer a regra da entidade, nunca afrouxar.
         obrigatorio: campo.obrigatorio || item.obrigatorio === true,
+        ...lerConfig(item.configuracao, campo),
         largura: item.largura as Largura,
       })
     );
@@ -135,8 +174,8 @@ function montarLayout(formulario: FormularioSalvo, campos: CampoEntidade[]): Lay
 }
 
 /** Formulários da entidade prontos para preencher; sem nenhum, o layout padrão. */
-export async function layoutsDaEntidade(entidadeId: bigint, campos: CampoEntidade[]): Promise<LayoutPreenchimento[]> {
-  const formularios = await prisma.formularios.findMany({ where: { Entidade_id: entidadeId }, orderBy: { id: 'asc' }, select: selecaoFormulario });
+export async function layoutsDaEntidade(entidadeId: bigint, campos: CampoEntidade[], db: Banco = prisma): Promise<LayoutPreenchimento[]> {
+  const formularios = await db.formularios.findMany({ where: { Entidade_id: entidadeId }, orderBy: { id: 'asc' }, select: selecaoFormulario });
 
   return formularios.length ? formularios.map((formulario) => montarLayout(formulario, campos)) : [layoutPadrao(campos)];
 }
@@ -159,10 +198,10 @@ export async function layoutDoPreenchimento(entidadeId: bigint, formularioId: bi
  * Campo usado para identificar os registros de cada entidade nas listas de
  * relacionamento: o primeiro campo de texto; sem nenhum, o primeiro campo simples.
  */
-export async function chavesDeExibicao(entidadeIds: bigint[]): Promise<Map<bigint, string>> {
+export async function chavesDeExibicao(entidadeIds: bigint[], db: Banco = prisma): Promise<Map<bigint, string>> {
   if (!entidadeIds.length) return new Map();
 
-  const campos = await prisma.campos_entidade.findMany({
+  const campos = await db.campos_entidade.findMany({
     where: { Entidade_id: { in: entidadeIds }, tipo: { not: 'relacionamento' }, excluido_em: null },
     orderBy: [{ ordem: 'asc' }, { id: 'asc' }],
     select: { Entidade_id: true, chave: true, tipo: true },

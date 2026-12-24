@@ -5,12 +5,20 @@ import type { ColunaTabela } from '@/components/registros/tipos';
 import { papelNaEntidade } from '@/lib/acesso';
 import { escaparLike } from '@/lib/consulta-registros';
 import { verifySession } from '@/lib/dal';
+import { hoje } from '@/lib/datas';
 import { caminhoDoCampo } from '@/lib/integridade';
 import { prisma } from '@/lib/prisma';
-import { camposDaEntidade, chavesDeExibicao, lerDados, rotuloDoRegistro } from '@/lib/registros';
+import { camposDaEntidade, chavesDeExibicao, layoutDoPreenchimento, lerDados, rotuloDoRegistro } from '@/lib/registros';
+import { parseId } from '@/lib/schemas/comum';
+import { problemaDoValor } from '@/lib/schemas/regras';
 import { z } from 'zod';
 
-export type LinhaPesquisa = { id: string; rotulo: string; valores: Record<string, unknown> };
+export type LinhaPesquisa = {
+  id: string;
+  rotulo: string;
+  valores: Record<string, unknown>;
+  /** Regra do formulário que impede escolher este registro. */ impedimento: string | null;
+};
 
 export type ResultadoPesquisa =
   | { erro: string }
@@ -24,9 +32,23 @@ const MAXIMO_COLUNAS = 5;
 const entradaSchema = z.object({
   /** Chave do campo de relacionamento (da entidade que está sendo preenchida ou filtrada). */
   chave: z.string().max(36),
+  /** Formulário em preenchimento (`null` = layout padrão), para aplicar as regras do objeto. Ausente = filtro, sem regras. */
+  formulario: z.string().max(20).nullish(),
   termo: z.string().trim().max(100).default(''),
   pagina: z.number().int().min(1).max(1_000_000).default(1),
 });
+
+/** Campo como está no formulário em preenchimento, com as regras; `null` fora de um formulário. */
+async function campoDoFormulario(entidadeId: bigint, formulario: string | null | undefined, chave: string) {
+  const formularioId = parseId(formulario);
+
+  // Sem formulário (filtro ou layout padrão) não há regras.
+  if (!formularioId) return null;
+
+  const layout = await layoutDoPreenchimento(entidadeId, formularioId, await camposDaEntidade(entidadeId));
+
+  return layout?.linhas.flat().find((campo) => campo.chave === chave) ?? null;
+}
 
 const NAO_ENCONTRADO = 'Campo não encontrado. Recarregue a página.';
 
@@ -79,11 +101,14 @@ export async function pesquisarRegistros(entrada: unknown): Promise<ResultadoPes
   const registros = await prisma.$queryRaw<{ id: bigint; dados: string }[]>`
     SELECT r.id, r.dados FROM registros r WHERE ${where} ORDER BY r.id DESC LIMIT ${POR_PAGINA} OFFSET ${(pagina - 1) * POR_PAGINA}`;
   const exibicao = (await chavesDeExibicao([destinoId])).get(destinoId);
-  const colunas = camposDestino.slice(0, MAXIMO_COLUNAS);
+  const campoComRegras = await campoDoFormulario(campo!.Entidade_id, resultado.data.formulario, chave);
+  // Colunas usadas nas regras vêm sempre: a pessoa vê por que um registro não pode ser escolhido.
+  const nasRegras = new Set(campoComRegras?.regras.map((regra) => regra.atributo));
+  const colunas = camposDestino.filter((item, i) => i < MAXIMO_COLUNAS || nasRegras.has(item.chave));
 
   return {
     destino: campo!.entidade_destino?.nome ?? 'Registros',
-    colunas: colunas.map((item) => ({ chave: item.chave, nome: item.nome, tipo: item.tipo })),
+    colunas: colunas.map((item) => ({ chave: item.chave, nome: item.nome, tipo: item.tipo, formato: item.formato })),
     linhas: registros.map((registro) => {
       const id = BigInt(registro.id);
       const dados = lerDados(typeof registro.dados === 'string' ? registro.dados : JSON.stringify(registro.dados));
@@ -92,6 +117,7 @@ export async function pesquisarRegistros(entrada: unknown): Promise<ResultadoPes
         id: id.toString(),
         rotulo: rotuloDoRegistro(id, JSON.stringify(dados), exibicao),
         valores: Object.fromEntries(colunas.filter((item) => item.chave in dados).map((item) => [item.chave, dados[item.chave]])),
+        impedimento: campoComRegras && problemaDoValor(campoComRegras, id, [hoje()], dados),
       };
     }),
     total,
