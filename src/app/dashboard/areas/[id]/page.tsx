@@ -78,7 +78,7 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
                 <PlusIcon />
                 Nova entidade
               </Link>
-            )}
+            )}trado em	
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
               {area.entidades.map((entidade) => (
                 <EntidadeCard

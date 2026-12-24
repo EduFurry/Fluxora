@@ -3,10 +3,11 @@
 import { NavMain } from '@/components/nav-main';
 import { NavUser } from '@/components/nav-user';
 import { Sidebar, SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail } from '@/components/ui/sidebar';
+import type { AreaNavegacao } from '@/lib/acesso';
 import Link from 'next/link';
 import * as React from 'react';
 
-type Props = React.ComponentProps<typeof Sidebar> & { user: { name: string; email: string }; areas: { id: string; nome: string }[] };
+type Props = React.ComponentProps<typeof Sidebar> & { user: { name: string; email: string }; areas: AreaNavegacao[] };
 
 export function AppSidebar({ user, areas, ...props }: Props) {
   return (

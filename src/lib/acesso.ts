@@ -45,7 +45,20 @@ export async function papelNaEntidade(entidadeId: bigint, usuarioId: bigint) {
 /** Dono e membros com permissão de edição criam, editam e excluem registros. */
 export const podeEditarRegistros = (papel: PapelArea) => papel !== 'leitura';
 
-/** Áreas das quais o usuário é dono, para a navegação. */
-export async function areasDoUsuario(usuarioId: bigint) {
-  return prisma.espacos_trabalho.findMany({ where: { Usuario_criador_id: usuarioId }, orderBy: { nome: 'asc' }, select: { id: true, nome: true } });
+/** Áreas que o usuário acessa (próprias e compartilhadas), com favorita e último acesso, para a navegação. */
+export async function areasDaNavegacao(usuarioId: bigint) {
+  const areas = await prisma.espacos_trabalho.findMany({
+    where: { OR: [{ Usuario_criador_id: usuarioId }, { membros_espaco: { some: { Usuario_id: usuarioId } } }] },
+    orderBy: { nome: 'asc' },
+    select: { id: true, nome: true, interacoes_area: { where: { Usuario_id: usuarioId }, select: { favorita: true, acessado_em: true } } },
+  });
+
+  return areas.map(({ id, nome, interacoes_area: [interacao] }) => ({
+    id: id.toString(),
+    nome,
+    favorita: interacao?.favorita ?? false,
+    acessadoEm: interacao?.acessado_em?.getTime() ?? null,
+  }));
 }
+
+export type AreaNavegacao = Awaited<ReturnType<typeof areasDaNavegacao>>[number];
