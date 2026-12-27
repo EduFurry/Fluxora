@@ -7,9 +7,9 @@ import type { AreaNavegacao } from '@/lib/acesso';
 import Link from 'next/link';
 import * as React from 'react';
 
-type Props = React.ComponentProps<typeof Sidebar> & { user: { name: string; email: string }; areas: AreaNavegacao[] };
+type Props = React.ComponentProps<typeof Sidebar> & { usuario: { name: string; email: string }; lista_area: AreaNavegacao[] };
 
-export function AppSidebar({ user, areas, ...props }: Props) {
+export function AppSidebar({ usuario, lista_area, ...props }: Props) {
   return (
     <Sidebar collapsible="icon" {...props}>
       <SidebarHeader>
@@ -25,10 +25,10 @@ export function AppSidebar({ user, areas, ...props }: Props) {
         </SidebarMenu>
       </SidebarHeader>
       <SidebarContent>
-        <NavMain areas={areas} />
+        <NavMain lista_area={lista_area} />
       </SidebarContent>
       <SidebarFooter>
-        <NavUser user={user} />
+        <NavUser usuario={usuario} />
       </SidebarFooter>
       <SidebarRail />
     </Sidebar>

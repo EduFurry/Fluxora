@@ -10,8 +10,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
-import { ROTULOS_TIPO_CAMPO, type FormatoCampo, type TipoCampo } from '@/lib/schemas/entidades';
-import { CLASSES_LARGURA, COLUNAS_GRADE, LARGURAS, maiorLarguraQueCabe, ROTULOS_LARGURA, type Largura } from '@/lib/schemas/formularios';
+import { ROTULO_TIPO_CAMPO, type FormatoCampo, type TipoCampo } from '@/lib/schemas/entidades';
+import { CLASSE_LARGURA, LISTA_LARGURA, maiorLargura, ROTULO_LARGURA, TOTAL_COLUNA_GRADE, type Largura } from '@/lib/schemas/formularios';
 import { type Atributo, type RegraValor } from '@/lib/schemas/regras';
 import { cn } from '@/lib/utils_shadcn';
 import {
@@ -44,10 +44,10 @@ export type CampoDisponivel = {
   destino: string | null;
   formato: FormatoCampo;
   /** Atributos do objeto que podem ser usados em regras (só em relacionamentos). */
-  atributos: Atributo[];
+  lista_atributo: Atributo[];
 };
 
-export type EntidadeDisponivel = { id: string; nome: string; campos: CampoDisponivel[] };
+export type EntidadeDisponivel = { id: string; nome: string; lista_campo: CampoDisponivel[] };
 
 export type ItemLayout = {
   campoId: string;
@@ -58,61 +58,65 @@ export type ItemLayout = {
   obrigatorio: boolean;
   /** Valor padrão como se digita ('' = nenhum); datas aceitam `hoje+N` e data e hora, `agora`. */
   padrao: string;
-  regras: RegraValor[];
+  lista_regra: RegraValor[];
 };
 
 /** Formulário já salvo, para abrir o construtor em modo de edição. */
-export type FormularioInicial = { id: string; nome: string; descricao: string; entidadeId: string; linhas: ItemLayout[][] };
+export type FormularioInicial = { id: string; nome: string; descricao: string; entidadeId: string; lista_linha: ItemLayout[][] };
 
-type Linha = { id: string; itens: ItemLayout[] };
+type Linha = { id: string; lista_item: ItemLayout[] };
 
 // IDs usados pelo dnd-kit para diferenciar campos e áreas de soltura.
-const ID_DISPONIVEIS = 'disponiveis';
+const ID_DISPONIVEL = 'disponiveis';
 const ID_NOVA_LINHA = 'nova-linha';
 const idCampo = (campoId: string) => `campo:${campoId}`;
 const idLinha = (linhaId: string) => `linha:${linhaId}`;
 
-const opcoesLargura = LARGURAS.map((largura) => ({ value: largura, label: ROTULOS_LARGURA[largura] }));
+const lista_opcao_largura = LISTA_LARGURA.map((largura) => ({ value: largura, label: ROTULO_LARGURA[largura] }));
 
-const espacoOcupado = (linha: Linha) => linha.itens.reduce((total, item) => total + item.largura, 0);
+const espacoOcupado = (linha: Linha) => linha.lista_item.reduce((total, item) => total + item.largura, 0);
 
 /** Prioriza o campo sob o ponteiro; se não houver, a linha/área; por último, o que estiver mais perto. */
-const deteccaoColisao: CollisionDetection = (args) => {
-  const sobPonteiro = pointerWithin(args);
-  const campo = sobPonteiro.find((colisao) => String(colisao.id).startsWith('campo:'));
+const detectarColisao: CollisionDetection = (args) => {
+  const lista_colisao = pointerWithin(args);
+  const campo = lista_colisao.find((colisao) => String(colisao.id).startsWith('campo:'));
 
   if (campo) return [campo];
-  if (sobPonteiro.length) return [sobPonteiro[0]];
+  if (lista_colisao.length) return [lista_colisao[0]];
 
   return rectIntersection(args);
 };
 
-type Props = { areaId: string; entidades: EntidadeDisponivel[]; entidadeInicial?: string; formulario?: FormularioInicial };
+type Props = { areaId: string; lista_entidade: EntidadeDisponivel[]; entidadeInicial?: string; formulario?: FormularioInicial };
 
 /** Construtor de formulários: cria um novo ou, recebendo `formulario`, edita um existente. */
-export function ConstrutorFormulario({ areaId, entidades, entidadeInicial, formulario }: Props) {
+export function ConstrutorFormulario({ areaId, lista_entidade, entidadeInicial, formulario }: Props) {
   const dndId = useId();
   const editando = !!formulario;
   const [nome, setNome] = useState(formulario?.nome ?? '');
   const [descricao, setDescricao] = useState(formulario?.descricao ?? '');
-  const [entidadeId, setEntidadeId] = useState<string | null>(formulario?.entidadeId ?? entidadeInicial ?? (entidades.length === 1 ? entidades[0].id : null));
+  const [entidadeId, setEntidadeId] = useState<string | null>(
+    formulario?.entidadeId ?? entidadeInicial ?? (lista_entidade.length === 1 ? lista_entidade[0].id : null)
+  );
   // IDs determinísticos nas linhas iniciais, para o HTML do servidor e do cliente coincidirem.
-  const [linhas, setLinhas] = useState<Linha[]>(() => formulario?.linhas.map((itens, indice) => ({ id: `inicial-${indice}`, itens })) ?? []);
+  const [lista_linha, setListaLinha] = useState<Linha[]>(
+    () => formulario?.lista_linha.map((lista_item, indice) => ({ id: `inicial-${indice}`, lista_item })) ?? []
+  );
   const [selecionado, setSelecionado] = useState<string | null>(null);
   const [arrastando, setArrastando] = useState<string | null>(null);
   const [salvando, startTransition] = useTransition();
 
-  const sensores = useSensors(
+  const lista_sensor = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
   );
 
-  const entidade = entidades.find((item) => item.id === entidadeId) ?? null;
-  const camposPorId = useMemo(() => new Map(entidade?.campos.map((campo) => [campo.id, campo])), [entidade]);
-  const idsNoLayout = new Set(linhas.flatMap((linha) => linha.itens.map((item) => item.campoId)));
-  const disponiveis = entidade?.campos.filter((campo) => !idsNoLayout.has(campo.id)) ?? [];
-  const obrigatoriosFaltando = disponiveis.filter((campo) => campo.obrigatorio);
-  const itemSelecionado = linhas.flatMap((linha) => linha.itens).find((item) => item.campoId === selecionado) ?? null;
+  const entidade = lista_entidade.find((item) => item.id === entidadeId) ?? null;
+  const campoPorId = useMemo(() => new Map(entidade?.lista_campo.map((campo) => [campo.id, campo])), [entidade]);
+  const lista_id_layout = new Set(lista_linha.flatMap((linha) => linha.lista_item.map((item) => item.campoId)));
+  const lista_disponivel = entidade?.lista_campo.filter((campo) => !lista_id_layout.has(campo.id)) ?? [];
+  const lista_obrigatorio_faltante = lista_disponivel.filter((campo) => campo.obrigatorio);
+  const itemSelecionado = lista_linha.flatMap((linha) => linha.lista_item).find((item) => item.campoId === selecionado) ?? null;
 
   const novoItem = (campo: CampoDisponivel, largura: Largura): ItemLayout => ({
     campoId: campo.id,
@@ -122,39 +126,41 @@ export function ConstrutorFormulario({ areaId, entidades, entidadeInicial, formu
     descricao: '',
     obrigatorio: campo.obrigatorio,
     padrao: '',
-    regras: [],
+    lista_regra: [],
   });
 
-  const novaLinha = (itens: ItemLayout[]): Linha => ({ id: crypto.randomUUID(), itens });
+  const novaLinha = (lista_item: ItemLayout[]): Linha => ({ id: crypto.randomUUID(), lista_item });
 
   function trocarEntidade(id: string | null) {
     if (id === entidadeId) return;
-    if (linhas.length && !window.confirm('Trocar a entidade remove os campos já colocados no formulário. Continuar?')) return;
+    if (lista_linha.length && !window.confirm('Trocar a entidade remove os campos já colocados no formulário. Continuar?')) return;
 
     setEntidadeId(id);
-    setLinhas([]);
+    setListaLinha([]);
     setSelecionado(null);
   }
 
-  function adicionarEmNovaLinha(campo: CampoDisponivel) {
-    setLinhas((atuais) => [...atuais, novaLinha([novoItem(campo, 12)])]);
+  function adicionarNovaLinha(campo: CampoDisponivel) {
+    setListaLinha((lista_atual) => [...lista_atual, novaLinha([novoItem(campo, 12)])]);
     setSelecionado(campo.id);
   }
 
   function adicionarTodos() {
-    setLinhas((atuais) => [...atuais, ...disponiveis.map((campo) => novaLinha([novoItem(campo, 12)]))]);
+    setListaLinha((lista_atual) => [...lista_atual, ...lista_disponivel.map((campo) => novaLinha([novoItem(campo, 12)]))]);
   }
 
-  function removerDoLayout(campoId: string) {
-    setLinhas((atuais) =>
-      atuais.map((linha) => ({ ...linha, itens: linha.itens.filter((item) => item.campoId !== campoId) })).filter((linha) => linha.itens.length)
+  function removerCampo(campoId: string) {
+    setListaLinha((lista_atual) =>
+      lista_atual
+        .map((linha) => ({ ...linha, lista_item: linha.lista_item.filter((item) => item.campoId !== campoId) }))
+        .filter((linha) => linha.lista_item.length)
     );
     if (selecionado === campoId) setSelecionado(null);
   }
 
   function alterarItem(campoId: string, alteracao: Partial<ItemLayout>) {
-    setLinhas((atuais) =>
-      atuais.map((linha) => ({ ...linha, itens: linha.itens.map((item) => (item.campoId === campoId ? { ...item, ...alteracao } : item)) }))
+    setListaLinha((lista_atual) =>
+      lista_atual.map((linha) => ({ ...linha, lista_item: linha.lista_item.map((item) => (item.campoId === campoId ? { ...item, ...alteracao } : item)) }))
     );
   }
 
@@ -169,23 +175,25 @@ export function ConstrutorFormulario({ areaId, entidades, entidadeInicial, formu
 
     const campoId = String(active.id).slice('campo:'.length);
     const destinoId = String(over.id);
-    const campo = camposPorId.get(campoId);
+    const campo = campoPorId.get(campoId);
 
     if (!campo) return;
 
-    const linhaOrigem = linhas.find((linha) => linha.itens.some((item) => item.campoId === campoId)) ?? null;
-    const itemAtual = linhaOrigem?.itens.find((item) => item.campoId === campoId) ?? novoItem(campo, 12);
+    const linhaOrigem = lista_linha.find((linha) => linha.lista_item.some((item) => item.campoId === campoId)) ?? null;
+    const itemAtual = linhaOrigem?.lista_item.find((item) => item.campoId === campoId) ?? novoItem(campo, 12);
 
     // Soltou na lista de campos: tira do formulário.
-    if (destinoId === ID_DISPONIVEIS || (destinoId.startsWith('campo:') && !idsNoLayout.has(destinoId.slice(6)))) {
-      if (linhaOrigem) removerDoLayout(campoId);
+    if (destinoId === ID_DISPONIVEL || (destinoId.startsWith('campo:') && !lista_id_layout.has(destinoId.slice(6)))) {
+      if (linhaOrigem) removerCampo(campoId);
       return;
     }
 
     // Soltou na área "nova linha": cria uma linha só com este campo, em largura inteira.
     if (destinoId === ID_NOVA_LINHA) {
-      setLinhas((atuais) => [
-        ...atuais.map((linha) => ({ ...linha, itens: linha.itens.filter((item) => item.campoId !== campoId) })).filter((linha) => linha.itens.length),
+      setListaLinha((lista_atual) => [
+        ...lista_atual
+          .map((linha) => ({ ...linha, lista_item: linha.lista_item.filter((item) => item.campoId !== campoId) }))
+          .filter((linha) => linha.lista_item.length),
         novaLinha([{ ...itemAtual, largura: 12 }]),
       ]);
       setSelecionado(campoId);
@@ -194,43 +202,43 @@ export function ConstrutorFormulario({ areaId, entidades, entidadeInicial, formu
 
     // Soltou numa linha ou sobre outro campo: descobre a linha e a posição.
     const linhaDestino = destinoId.startsWith('linha:')
-      ? linhas.find((linha) => idLinha(linha.id) === destinoId)
-      : linhas.find((linha) => linha.itens.some((item) => idCampo(item.campoId) === destinoId));
+      ? lista_linha.find((linha) => idLinha(linha.id) === destinoId)
+      : lista_linha.find((linha) => linha.lista_item.some((item) => idCampo(item.campoId) === destinoId));
 
     if (!linhaDestino) return;
 
-    const indiceSobre = linhaDestino.itens.findIndex((item) => idCampo(item.campoId) === destinoId);
+    const indiceSobre = linhaDestino.lista_item.findIndex((item) => idCampo(item.campoId) === destinoId);
 
     if (linhaOrigem?.id === linhaDestino.id) {
-      const indiceAtual = linhaDestino.itens.findIndex((item) => item.campoId === campoId);
-      const novoIndice = indiceSobre === -1 ? linhaDestino.itens.length - 1 : indiceSobre;
+      const indiceAtual = linhaDestino.lista_item.findIndex((item) => item.campoId === campoId);
+      const novoIndice = indiceSobre === -1 ? linhaDestino.lista_item.length - 1 : indiceSobre;
 
-      setLinhas((atuais) =>
-        atuais.map((linha) => (linha.id === linhaDestino.id ? { ...linha, itens: arrayMove(linha.itens, indiceAtual, novoIndice) } : linha))
+      setListaLinha((lista_atual) =>
+        lista_atual.map((linha) => (linha.id === linhaDestino.id ? { ...linha, lista_item: arrayMove(linha.lista_item, indiceAtual, novoIndice) } : linha))
       );
       return;
     }
 
-    const espacoLivre = COLUNAS_GRADE - espacoOcupado(linhaDestino);
-    const largura = itemAtual.largura <= espacoLivre ? itemAtual.largura : maiorLarguraQueCabe(espacoLivre);
+    const espacoLivre = TOTAL_COLUNA_GRADE - espacoOcupado(linhaDestino);
+    const largura = itemAtual.largura <= espacoLivre ? itemAtual.largura : maiorLargura(espacoLivre);
 
     if (!largura) {
       toast.error('Não há espaço nesta linha. Diminua um campo ou solte em "Nova linha".');
       return;
     }
 
-    const indiceInsercao = indiceSobre === -1 ? linhaDestino.itens.length : indiceSobre;
+    const indiceInsercao = indiceSobre === -1 ? linhaDestino.lista_item.length : indiceSobre;
 
-    setLinhas((atuais) =>
-      atuais
+    setListaLinha((lista_atual) =>
+      lista_atual
         .map((linha) => {
-          const itens = linha.itens.filter((item) => item.campoId !== campoId);
+          const lista_item = linha.lista_item.filter((item) => item.campoId !== campoId);
 
-          if (linha.id === linhaDestino.id) itens.splice(indiceInsercao, 0, { ...itemAtual, largura });
+          if (linha.id === linhaDestino.id) lista_item.splice(indiceInsercao, 0, { ...itemAtual, largura });
 
-          return { ...linha, itens };
+          return { ...linha, lista_item };
         })
-        .filter((linha) => linha.itens.length)
+        .filter((linha) => linha.lista_item.length)
     );
     setSelecionado(campoId);
   }
@@ -239,23 +247,23 @@ export function ConstrutorFormulario({ areaId, entidades, entidadeInicial, formu
     evento.preventDefault();
 
     if (!entidade) return void toast.error('Escolha a entidade do formulário.');
-    if (obrigatoriosFaltando.length)
-      return void toast.error(`Coloque no formulário os campos obrigatórios: ${obrigatoriosFaltando.map((campo) => campo.nome).join(', ')}.`);
+    if (lista_obrigatorio_faltante.length)
+      return void toast.error(`Coloque no formulário os campos obrigatórios: ${lista_obrigatorio_faltante.map((campo) => campo.nome).join(', ')}.`);
 
     const dados = {
       Entidade_id: entidade.id,
       nome,
       descricao,
-      linhas: linhas.map((linha) =>
-        linha.itens.map((item) => ({
+      lista_linha: lista_linha.map((linha) =>
+        linha.lista_item.map((item) => ({
           Campo_entidade_id: item.campoId,
           largura: item.largura,
           // Rótulo igual ao nome do campo não é gravado: assim acompanha renomeações do campo.
-          rotulo: item.rotulo.trim() === camposPorId.get(item.campoId)?.nome ? '' : item.rotulo,
+          rotulo: item.rotulo.trim() === campoPorId.get(item.campoId)?.nome ? '' : item.rotulo,
           placeholder: item.placeholder,
           descricao: item.descricao,
           obrigatorio: item.obrigatorio,
-          config: { padrao: item.padrao, regras: item.regras },
+          config: { padrao: item.padrao, regras: item.lista_regra },
         }))
       ),
     };
@@ -267,8 +275,8 @@ export function ConstrutorFormulario({ areaId, entidades, entidadeInicial, formu
     });
   }
 
-  const campoArrastado = arrastando ? camposPorId.get(arrastando) : null;
-  const itemArrastado = arrastando ? linhas.flatMap((linha) => linha.itens).find((item) => item.campoId === arrastando) : null;
+  const campoArrastado = arrastando ? campoPorId.get(arrastando) : null;
+  const itemArrastado = arrastando ? lista_linha.flatMap((linha) => linha.lista_item).find((item) => item.campoId === arrastando) : null;
 
   return (
     <form onSubmit={salvar} className="grid gap-6">
@@ -288,7 +296,7 @@ export function ConstrutorFormulario({ areaId, entidades, entidadeInicial, formu
         <div className="grid gap-2">
           <Label>Entidade</Label>
           <Select
-            items={entidades.map((item) => ({ value: item.id, label: item.nome }))}
+            items={lista_entidade.map((item) => ({ value: item.id, label: item.nome }))}
             value={entidadeId}
             onValueChange={(valor) => trocarEntidade(valor as string | null)}
             disabled={salvando || editando}>
@@ -296,7 +304,7 @@ export function ConstrutorFormulario({ areaId, entidades, entidadeInicial, formu
               <SelectValue placeholder="Escolha a entidade..." />
             </SelectTrigger>
             <SelectContent>
-              {entidades.map((item) => (
+              {lista_entidade.map((item) => (
                 <SelectItem key={item.id} value={item.id}>
                   {item.nome}
                 </SelectItem>
@@ -324,14 +332,14 @@ export function ConstrutorFormulario({ areaId, entidades, entidadeInicial, formu
       ) : (
         <DndContext
           id={dndId}
-          sensors={sensores}
-          collisionDetection={deteccaoColisao}
+          sensors={lista_sensor}
+          collisionDetection={detectarColisao}
           onDragStart={aoComecarArrastar}
           onDragEnd={aoSoltar}
           onDragCancel={() => setArrastando(null)}>
           <div className="grid items-start gap-4 lg:grid-cols-[15rem_minmax(0,1fr)_18rem]">
             {/* Campos da entidade ainda fora do formulário */}
-            <ListaDisponiveis campos={disponiveis} aoAdicionar={adicionarEmNovaLinha} aoAdicionarTodos={adicionarTodos} desabilitado={salvando} />
+            <ListaDisponiveis lista_campo={lista_disponivel} aoAdicionar={adicionarNovaLinha} aoAdicionarTodos={adicionarTodos} desabilitado={salvando} />
 
             {/* Prévia ao vivo do formulário */}
             <section className="bg-muted/30 grid gap-3 rounded-xl border p-4" aria-label="Prévia do formulário">
@@ -340,37 +348,37 @@ export function ConstrutorFormulario({ areaId, entidades, entidadeInicial, formu
                 {descricao.trim() && <p className="text-muted-foreground text-sm">{descricao}</p>}
               </div>
 
-              {linhas.map((linha) => (
+              {lista_linha.map((linha) => (
                 <LinhaFormulario key={linha.id} linha={linha}>
-                  {linha.itens.map((item) => {
-                    const campo = camposPorId.get(item.campoId)!;
+                  {linha.lista_item.map((item) => {
+                    const campo = campoPorId.get(item.campoId)!;
 
                     return (
                       <CampoNoFormulario
                         key={item.campoId}
                         item={item}
                         campo={campo}
-                        espacoLivre={COLUNAS_GRADE - espacoOcupado(linha)}
+                        espacoLivre={TOTAL_COLUNA_GRADE - espacoOcupado(linha)}
                         selecionado={selecionado === item.campoId}
                         aoSelecionar={() => setSelecionado(item.campoId)}
                         aoAlterar={(alteracao) => alterarItem(item.campoId, alteracao)}
-                        aoRemover={() => removerDoLayout(item.campoId)}
+                        aoRemover={() => removerCampo(item.campoId)}
                       />
                     );
                   })}
                 </LinhaFormulario>
               ))}
 
-              <AreaNovaLinha vazia={!linhas.length} />
+              <AreaNovaLinha vazia={!lista_linha.length} />
             </section>
 
             {/* Propriedades do campo selecionado */}
             <PainelPropriedades
               item={itemSelecionado}
-              campo={itemSelecionado ? camposPorId.get(itemSelecionado.campoId)! : null}
-              espacoLivre={itemSelecionado ? COLUNAS_GRADE - espacoOcupado(linhas.find((linha) => linha.itens.includes(itemSelecionado))!) : 0}
+              campo={itemSelecionado ? campoPorId.get(itemSelecionado.campoId)! : null}
+              espacoLivre={itemSelecionado ? TOTAL_COLUNA_GRADE - espacoOcupado(lista_linha.find((linha) => linha.lista_item.includes(itemSelecionado))!) : 0}
               aoAlterar={(alteracao) => itemSelecionado && alterarItem(itemSelecionado.campoId, alteracao)}
-              aoRemover={() => itemSelecionado && removerDoLayout(itemSelecionado.campoId)}
+              aoRemover={() => itemSelecionado && removerCampo(itemSelecionado.campoId)}
             />
           </div>
 
@@ -385,10 +393,10 @@ export function ConstrutorFormulario({ areaId, entidades, entidadeInicial, formu
         </DndContext>
       )}
 
-      {obrigatoriosFaltando.length > 0 && (
+      {lista_obrigatorio_faltante.length > 0 && (
         <p className="flex items-center gap-2 text-sm text-amber-700 dark:text-amber-400">
           <AlertTriangleIcon className="size-4 shrink-0" />
-          Campos obrigatórios ainda fora do formulário: {obrigatoriosFaltando.map((campo) => campo.nome).join(', ')}.
+          Campos obrigatórios ainda fora do formulário: {lista_obrigatorio_faltante.map((campo) => campo.nome).join(', ')}.
         </p>
       )}
 
@@ -406,17 +414,17 @@ export function ConstrutorFormulario({ areaId, entidades, entidadeInicial, formu
 }
 
 function ListaDisponiveis({
-  campos,
+  lista_campo,
   aoAdicionar,
   aoAdicionarTodos,
   desabilitado,
 }: {
-  campos: CampoDisponivel[];
+  lista_campo: CampoDisponivel[];
   aoAdicionar: (campo: CampoDisponivel) => void;
   aoAdicionarTodos: () => void;
   desabilitado: boolean;
 }) {
-  const { setNodeRef, isOver } = useDroppable({ id: ID_DISPONIVEIS });
+  const { setNodeRef, isOver } = useDroppable({ id: ID_DISPONIVEL });
 
   return (
     <aside ref={setNodeRef} className={cn('bg-card grid gap-3 rounded-xl border p-3 transition-colors', isOver && 'border-destructive/50 bg-destructive/5')}>
@@ -425,14 +433,14 @@ function ListaDisponiveis({
         <p className="text-muted-foreground text-xs">Arraste para a prévia. Solte aqui para tirar do formulário.</p>
       </div>
 
-      {campos.length ? (
+      {lista_campo.length ? (
         <>
           <ul className="grid gap-1.5">
-            {campos.map((campo) => (
+            {lista_campo.map((campo) => (
               <CampoDisponivelItem key={campo.id} campo={campo} aoAdicionar={() => aoAdicionar(campo)} desabilitado={desabilitado} />
             ))}
           </ul>
-          {campos.length > 1 && (
+          {lista_campo.length > 1 && (
             <Button type="button" variant="ghost" size="sm" onClick={aoAdicionarTodos} disabled={desabilitado}>
               <RowsIcon />
               Adicionar todos
@@ -463,7 +471,7 @@ function CampoDisponivelItem({ campo, aoAdicionar, desabilitado }: { campo: Camp
             {campo.nome}
             {campo.obrigatorio && <span className="text-destructive"> *</span>}
           </span>
-          <span className="block truncate text-xs">{ROTULOS_TIPO_CAMPO[campo.tipo]}</span>
+          <span className="block truncate text-xs">{ROTULO_TIPO_CAMPO[campo.tipo]}</span>
         </span>
       </button>
       <Button
@@ -483,7 +491,7 @@ function LinhaFormulario({ linha, children }: { linha: Linha; children: React.Re
   const { setNodeRef, isOver } = useDroppable({ id: idLinha(linha.id) });
 
   return (
-    <SortableContext items={linha.itens.map((item) => idCampo(item.campoId))} strategy={rectSortingStrategy}>
+    <SortableContext items={linha.lista_item.map((item) => idCampo(item.campoId))} strategy={rectSortingStrategy}>
       <div
         ref={setNodeRef}
         className={cn(
@@ -525,7 +533,7 @@ function CampoNoFormulario({
       onClick={aoSelecionar}
       className={cn(
         'bg-background relative grid min-w-0 content-start gap-1.5 rounded-lg border px-2.5 pt-1 pb-2.5 transition-shadow',
-        CLASSES_LARGURA[item.largura],
+        CLASSE_LARGURA[item.largura],
         selecionado ? 'ring-primary/50 border-primary/50 ring-2' : 'hover:border-foreground/20',
         isDragging && 'opacity-40'
       )}>
@@ -538,7 +546,7 @@ function CampoNoFormulario({
           {...listeners}>
           <GripVerticalIcon className="size-4" />
         </button>
-        <span className="text-muted-foreground min-w-0 flex-1 truncate text-[11px]">{ROTULOS_TIPO_CAMPO[campo.tipo]}</span>
+        <span className="text-muted-foreground min-w-0 flex-1 truncate text-[11px]">{ROTULO_TIPO_CAMPO[campo.tipo]}</span>
         <SeletorLargura largura={item.largura} espacoLivre={espacoLivre} aoAlterar={(largura) => aoAlterar({ largura })} compacto />
         <Button type="button" variant="ghost" size="icon-xs" onClick={aoRemover} aria-label={`Tirar ${campo.nome} do formulário`}>
           <XIcon />
@@ -579,7 +587,7 @@ function SeletorLargura({
   compacto?: boolean;
 }) {
   return (
-    <Select items={opcoesLargura} value={largura} onValueChange={(valor) => valor && aoAlterar(valor as Largura)}>
+    <Select items={lista_opcao_largura} value={largura} onValueChange={(valor) => valor && aoAlterar(valor as Largura)}>
       <SelectTrigger
         size="sm"
         className={cn(compacto && 'hidden h-6! shrink-0 gap-0.5 px-1.5 text-xs md:flex [&_svg]:size-3!')}
@@ -588,7 +596,7 @@ function SeletorLargura({
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
-        {opcoesLargura.map((opcao) => (
+        {lista_opcao_largura.map((opcao) => (
           // Só larguras que cabem no espaço livre da linha (somando a largura atual do campo).
           <SelectItem key={opcao.value} value={opcao.value} disabled={opcao.value > espacoLivre + largura}>
             {opcao.label}
@@ -643,7 +651,7 @@ function PainelPropriedades({
         <div className="min-w-0">
           <h2 className="truncate text-sm font-semibold">{campo.nome}</h2>
           <p className="text-muted-foreground text-xs">
-            {ROTULOS_TIPO_CAMPO[campo.tipo]}
+            {ROTULO_TIPO_CAMPO[campo.tipo]}
             {campo.destino && ` → ${campo.destino}`}
           </p>
         </div>

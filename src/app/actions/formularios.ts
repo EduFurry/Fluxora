@@ -2,10 +2,10 @@
 
 import type { Prisma } from '@/../prisma/prisma/client';
 import type { EstadoAcao } from '@/app/actions/areas';
-import { verifySession } from '@/lib/dal';
-import { conflitoDeConcorrencia, emTransacao, ErroIntegridade, MENSAGEM_CONFLITO, travarEntidade } from '@/lib/integridade';
+import { verificarSessao } from '@/lib/dal';
+import { conflitoConcorrencia, emTransacao, ErroIntegridade, MENSAGEM_CONFLITO, travarEntidade } from '@/lib/integridade';
 import { prisma } from '@/lib/prisma';
-import { type CampoEntidade, camposDaEntidade } from '@/lib/registros';
+import { type CampoEntidade, listarCampo } from '@/lib/registros';
 import { parseId } from '@/lib/schemas/comum';
 import { formularioSchema, type FormularioValidado } from '@/lib/schemas/formularios';
 import { normalizarConfig } from '@/lib/schemas/regras';
@@ -18,34 +18,38 @@ import { redirect } from 'next/navigation';
  * - campos obrigatórios na entidade precisam estar no formulário.
  * Campos ocultos (excluídos) não fazem parte da entidade para o layout.
  */
-function validarCamposDoLayout(linhas: FormularioValidado['linhas'], campos: CampoEntidade[]): string | null {
-  const camposDaEntidade = new Set(campos.map((campo) => campo.id.toString()));
-  const idsUsados = new Set(linhas.flat().map((campo) => campo.Campo_entidade_id));
+function validarLayout(lista_linha: FormularioValidado['lista_linha'], lista_campo: CampoEntidade[]): string | null {
+  const lista_id_campo = new Set(lista_campo.map((campo) => campo.id.toString()));
+  const lista_id_usado = new Set(lista_linha.flat().map((campo) => campo.Campo_entidade_id));
 
-  if ([...idsUsados].some((id) => !camposDaEntidade.has(id))) return 'Um dos campos não pertence a esta entidade.';
+  if ([...lista_id_usado].some((id) => !lista_id_campo.has(id))) return 'Um dos campos não pertence a esta entidade.';
 
-  const obrigatoriosFaltando = campos.filter((campo) => campo.obrigatorio && !idsUsados.has(campo.id.toString()));
+  const lista_obrigatorio_faltante = lista_campo.filter((campo) => campo.obrigatorio && !lista_id_usado.has(campo.id.toString()));
 
-  if (obrigatoriosFaltando.length) return `Campos obrigatórios precisam estar no formulário: ${obrigatoriosFaltando.map((campo) => campo.nome).join(', ')}.`;
+  if (lista_obrigatorio_faltante.length)
+    return `Campos obrigatórios precisam estar no formulário: ${lista_obrigatorio_faltante.map((campo) => campo.nome).join(', ')}.`;
 
   return null;
 }
 
 /** Regras e valor padrão conferidos com o tipo do campo, prontos para `configuracao`. */
-function montarConfiguracao(campo: CampoEntidade, entrada: FormularioValidado['linhas'][number][number]['config']) {
+function montarConfiguracao(campo: CampoEntidade, entrada: FormularioValidado['lista_linha'][number][number]['config']) {
   const resultado = normalizarConfig(campo, entrada);
 
   if ('erro' in resultado) throw new ErroIntegridade(resultado.erro);
 
-  return resultado.config.padrao === null && !resultado.config.regras.length ? null : JSON.stringify(resultado.config);
+  const { padrao, lista_regra } = resultado.config;
+
+  // `regras` é o nome da chave no JSON gravado no banco (ver `configFormularioSchema`).
+  return padrao === null && !lista_regra.length ? null : JSON.stringify({ padrao, regras: lista_regra });
 }
 
-/** Converte as linhas do construtor nas linhas de `campos_formulario`. O layout já passou por `validarCamposDoLayout`. */
-function montarCamposFormulario(linhas: FormularioValidado['linhas'], campos: CampoEntidade[]) {
-  const campoPorId = new Map(campos.map((campo) => [campo.id.toString(), campo]));
+/** Converte as linhas do construtor nas linhas de `campo_formulario`. O layout já passou por `validarLayout`. */
+function montarCampoFormulario(lista_linha: FormularioValidado['lista_linha'], lista_campo: CampoEntidade[]) {
+  const campoPorId = new Map(lista_campo.map((campo) => [campo.id.toString(), campo]));
 
-  return linhas.flatMap((itens, linha) =>
-    itens.map((campo, ordem) => ({
+  return lista_linha.flatMap((lista_item, linha) =>
+    lista_item.map((campo, ordem) => ({
       Campo_entidade_id: BigInt(campo.Campo_entidade_id),
       rotulo: campo.rotulo,
       placeholder: campo.placeholder,
@@ -60,16 +64,16 @@ function montarCamposFormulario(linhas: FormularioValidado['linhas'], campos: Ca
   );
 }
 
-const selecaoEntidade = { Espaco_trabalho_id: true, espacos_trabalho: { select: { Usuario_criador_id: true } } } as const;
+const selecaoEntidade = { Espaco_trabalho_id: true, espaco_trabalho: { select: { Usuario_criador_id: true } } } as const;
 
 /**
  * Campos visíveis da entidade, lidos dentro da transação com a entidade travada: um campo
  * ocultado (ou tornado obrigatório) ao mesmo tempo não escapa da validação do layout.
  */
-async function camposVisiveis(tx: Prisma.TransactionClient, entidadeId: bigint) {
+async function listarCampoVisivel(tx: Prisma.TransactionClient, entidadeId: bigint) {
   if (!(await travarEntidade(tx, entidadeId, 'compartilhada'))) throw new ErroIntegridade('A entidade não existe mais.');
 
-  return camposDaEntidade(entidadeId, tx);
+  return listarCampo(entidadeId, tx);
 }
 
 function concluir(areaId: bigint) {
@@ -83,7 +87,7 @@ function concluir(areaId: bigint) {
  * e a configuração de apresentação de cada campo. Só o dono da área cria.
  */
 export async function criarFormulario(dados: unknown): Promise<EstadoAcao> {
-  const usuario = await verifySession();
+  const usuario = await verificarSessao();
 
   if (!usuario) return { erro: 'Sua sessão expirou. Entre novamente.' };
 
@@ -91,29 +95,28 @@ export async function criarFormulario(dados: unknown): Promise<EstadoAcao> {
 
   if (!resultado.success) return { erro: resultado.error.issues[0]?.message ?? 'Dados inválidos.' };
 
-  const { nome, descricao, linhas } = resultado.data;
+  const { nome, descricao, lista_linha } = resultado.data;
   const entidadeId = parseId(resultado.data.Entidade_id);
-  const entidade = entidadeId ? await prisma.entidades.findUnique({ where: { id: entidadeId }, select: selecaoEntidade }) : null;
+  const entidade = entidadeId ? await prisma.entidade.findUnique({ where: { id: entidadeId }, select: selecaoEntidade }) : null;
 
-  if (!entidade || entidade.espacos_trabalho.Usuario_criador_id !== usuario.id)
-    return { erro: 'Você não tem permissão para criar formulários nesta entidade.' };
+  if (!entidade || entidade.espaco_trabalho.Usuario_criador_id !== usuario.id) return { erro: 'Você não tem permissão para criar formulários nesta entidade.' };
 
   try {
     await emTransacao(async (tx) => {
-      const campos = await camposVisiveis(tx, entidadeId!);
-      const erroLayout = validarCamposDoLayout(linhas, campos);
+      const lista_campo = await listarCampoVisivel(tx, entidadeId!);
+      const erroLayout = validarLayout(lista_linha, lista_campo);
 
       if (erroLayout) throw new ErroIntegridade(erroLayout);
-      if (await tx.formularios.findFirst({ where: { Entidade_id: entidadeId!, nome }, select: { id: true } }))
+      if (await tx.formulario.findFirst({ where: { Entidade_id: entidadeId!, nome }, select: { id: true } }))
         throw new ErroIntegridade(`Esta entidade já tem um formulário chamado "${nome}".`);
 
-      await tx.formularios.create({
+      await tx.formulario.create({
         data: {
           Entidade_id: entidadeId!,
           nome,
           descricao,
           Usuario_criador_id: usuario.id,
-          campos_formulario: { create: montarCamposFormulario(linhas, campos) },
+          lista_campo: { create: montarCampoFormulario(lista_linha, lista_campo) },
         },
       });
     });
@@ -122,7 +125,7 @@ export async function criarFormulario(dados: unknown): Promise<EstadoAcao> {
       erro:
         erro instanceof ErroIntegridade
           ? erro.message
-          : conflitoDeConcorrencia(erro)
+          : conflitoConcorrencia(erro)
             ? MENSAGEM_CONFLITO
             : 'Não foi possível criar o formulário. Tente novamente.',
     };
@@ -137,7 +140,7 @@ export async function criarFormulario(dados: unknown): Promise<EstadoAcao> {
  * registros, então substituí-los é seguro). Só o dono da área edita.
  */
 export async function editarFormulario(formularioId: unknown, dados: unknown): Promise<EstadoAcao> {
-  const usuario = await verifySession();
+  const usuario = await verificarSessao();
 
   if (!usuario) return { erro: 'Sua sessão expirou. Entre novamente.' };
 
@@ -147,35 +150,35 @@ export async function editarFormulario(formularioId: unknown, dados: unknown): P
   if (!id) return { erro: 'Formulário não encontrado.' };
   if (!resultado.success) return { erro: resultado.error.issues[0]?.message ?? 'Dados inválidos.' };
 
-  const { nome, descricao, linhas } = resultado.data;
-  const formulario = await prisma.formularios.findUnique({ where: { id }, select: { Entidade_id: true, entidades: { select: selecaoEntidade } } });
+  const { nome, descricao, lista_linha } = resultado.data;
+  const formulario = await prisma.formulario.findUnique({ where: { id }, select: { Entidade_id: true, entidade: { select: selecaoEntidade } } });
 
-  if (!formulario || formulario.entidades.espacos_trabalho.Usuario_criador_id !== usuario.id)
+  if (!formulario || formulario.entidade.espaco_trabalho.Usuario_criador_id !== usuario.id)
     return { erro: 'Você não tem permissão para editar este formulário.' };
   if (resultado.data.Entidade_id !== formulario.Entidade_id.toString()) return { erro: 'A entidade de um formulário não pode ser trocada.' };
 
   try {
     await emTransacao(async (tx) => {
-      const campos = await camposVisiveis(tx, formulario.Entidade_id);
-      const erroLayout = validarCamposDoLayout(linhas, campos);
+      const lista_campo = await listarCampoVisivel(tx, formulario.Entidade_id);
+      const erroLayout = validarLayout(lista_linha, lista_campo);
 
       if (erroLayout) throw new ErroIntegridade(erroLayout);
-      if (await tx.formularios.findFirst({ where: { Entidade_id: formulario.Entidade_id, nome, id: { not: id } }, select: { id: true } }))
+      if (await tx.formulario.findFirst({ where: { Entidade_id: formulario.Entidade_id, nome, id: { not: id } }, select: { id: true } }))
         throw new ErroIntegridade(`Esta entidade já tem um formulário chamado "${nome}".`);
 
-      await tx.campos_formulario.deleteMany({ where: { Formulario_id: id } });
-      await tx.formularios.update({ where: { id }, data: { nome, descricao, campos_formulario: { create: montarCamposFormulario(linhas, campos) } } });
+      await tx.campo_formulario.deleteMany({ where: { Formulario_id: id } });
+      await tx.formulario.update({ where: { id }, data: { nome, descricao, lista_campo: { create: montarCampoFormulario(lista_linha, lista_campo) } } });
     });
   } catch (erro) {
     return {
       erro:
         erro instanceof ErroIntegridade
           ? erro.message
-          : conflitoDeConcorrencia(erro)
+          : conflitoConcorrencia(erro)
             ? MENSAGEM_CONFLITO
             : 'Não foi possível salvar o formulário. Tente novamente.',
     };
   }
 
-  concluir(formulario.entidades.Espaco_trabalho_id);
+  concluir(formulario.entidade.Espaco_trabalho_id);
 }

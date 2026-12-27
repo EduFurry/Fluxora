@@ -28,7 +28,7 @@ export const MENSAGEM_CONFLITO = 'Outra pessoa alterou estes dados ao mesmo temp
  * 1020 = a linha mudou depois do início da transação (snapshot isolation, padrão desde o 11.8);
  * 1213 = deadlock; 1205 = tempo de espera por trava esgotado.
  */
-export function conflitoDeConcorrencia(erro: unknown) {
+export function conflitoConcorrencia(erro: unknown) {
   if (typeof erro !== 'object' || erro === null) return false;
 
   const { message, meta } = erro as { message?: unknown; meta?: { code?: unknown } };
@@ -48,7 +48,7 @@ export async function emTransacao<T>(
     try {
       return await prisma.$transaction(operacao, tempoLimite ? { timeout: tempoLimite } : undefined);
     } catch (erro) {
-      if (tentativa >= tentativas || !conflitoDeConcorrencia(erro)) throw erro;
+      if (tentativa >= tentativas || !conflitoConcorrencia(erro)) throw erro;
     }
   }
 }
@@ -70,57 +70,57 @@ export function violouUnicidade(erro: unknown) {
  * @returns `false` se a entidade não existir.
  */
 export async function travarEntidade(tx: Prisma.TransactionClient, entidadeId: bigint, modo: 'compartilhada' | 'exclusiva') {
-  const linhas =
+  const lista_linha =
     modo === 'exclusiva'
-      ? await tx.$queryRaw<{ id: bigint }[]>`SELECT id FROM entidades WHERE id = ${entidadeId} FOR UPDATE`
-      : await tx.$queryRaw<{ id: bigint }[]>`SELECT id FROM entidades WHERE id = ${entidadeId} LOCK IN SHARE MODE`;
+      ? await tx.$queryRaw<{ id: bigint }[]>`SELECT id FROM entidade WHERE id = ${entidadeId} FOR UPDATE`
+      : await tx.$queryRaw<{ id: bigint }[]>`SELECT id FROM entidade WHERE id = ${entidadeId} LOCK IN SHARE MODE`;
 
-  return linhas.length > 0;
+  return lista_linha.length > 0;
 }
 
 type CampoVerificado = { id: bigint; chave: string; tipo: string };
 
-/** Caminho JSON do valor de um campo em `registros.dados` (a chave é um UUID vindo do banco). Vai sempre como parâmetro da consulta. */
-export const caminhoDoCampo = (chave: string) => `$."${chave}"`;
+/** Caminho JSON do valor de um campo em `registro.dados` (a chave é um UUID vindo do banco). Vai sempre como parâmetro da consulta. */
+export const caminhoCampo = (chave: string) => `$."${chave}"`;
 
 /**
  * Quantos registros têm valor em cada campo da entidade, pelo ID do campo — inclusive
- * campos ocultos. Campos simples: chave presente em `registros.dados`. Relacionamentos:
- * vínculos em `registros_relacionamentos`.
+ * campos ocultos. Campos simples: chave presente em `registro.dados`. Relacionamentos:
+ * vínculos em `registro_relacionamento`.
  *
  * Os campos simples são contados numa única passada pelos registros, com `JSON_EXISTS`
  * (bem mais barato que listar as chaves de cada registro com `JSON_KEYS`). Ainda percorre
  * todos os registros da entidade: use só onde a contagem é exibida. Para decidir se algo
- * pode mudar, use {@link camposComValores}.
+ * pode mudar, use {@link listarCampoPreenchido}.
  */
-export async function valoresPorCampo(db: Banco, entidadeId: bigint): Promise<Map<bigint, number>> {
-  const campos = await db.campos_entidade.findMany({ where: { Entidade_id: entidadeId }, select: { id: true, chave: true, tipo: true } });
-  const simples = campos.filter((campo) => campo.tipo !== 'relacionamento');
-  const relacionamentos = campos.filter((campo) => campo.tipo === 'relacionamento');
+export async function contarValorCampo(db: Banco, entidadeId: bigint): Promise<Map<bigint, number>> {
+  const lista_campo = await db.campo_entidade.findMany({ where: { Entidade_id: entidadeId }, select: { id: true, chave: true, tipo: true } });
+  const lista_campo_simples = lista_campo.filter((campo) => campo.tipo !== 'relacionamento');
+  const lista_campo_relacionamento = lista_campo.filter((campo) => campo.tipo === 'relacionamento');
 
-  const [somas, vinculos] = await Promise.all([
-    simples.length
+  const [lista_soma, lista_vinculo] = await Promise.all([
+    lista_campo_simples.length
       ? db.$queryRaw<Record<string, unknown>[]>`
-          SELECT ${Prisma.join(simples.map((campo, i) => Prisma.sql`SUM(JSON_EXISTS(dados, ${caminhoDoCampo(campo.chave)})) AS ${Prisma.raw(`c${i}`)}`))}
-          FROM registros
+          SELECT ${Prisma.join(lista_campo_simples.map((campo, i) => Prisma.sql`SUM(JSON_EXISTS(dados, ${caminhoCampo(campo.chave)})) AS ${Prisma.raw(`c${i}`)}`))}
+          FROM registro
           WHERE Entidade_id = ${entidadeId}`
       : [],
-    relacionamentos.length
-      ? db.registros_relacionamentos.groupBy({
+    lista_campo_relacionamento.length
+      ? db.registro_relacionamento.groupBy({
           by: ['Campo_entidade_id'],
-          where: { Campo_entidade_id: { in: relacionamentos.map((campo) => campo.id) } },
+          where: { Campo_entidade_id: { in: lista_campo_relacionamento.map((campo) => campo.id) } },
           _count: { _all: true },
         })
       : [],
   ]);
 
-  const totais = new Map<bigint, number>(campos.map((campo) => [campo.id, 0]));
+  const totalPorCampo = new Map<bigint, number>(lista_campo.map((campo) => [campo.id, 0]));
 
   // SUM volta como DECIMAL (ou NULL sem registros); String() cobre número, bigint e Decimal.
-  simples.forEach((campo, i) => totais.set(campo.id, Number(String(somas[0]?.[`c${i}`] ?? 0))));
-  for (const linha of vinculos) totais.set(linha.Campo_entidade_id, linha._count._all);
+  lista_campo_simples.forEach((campo, i) => totalPorCampo.set(campo.id, Number(String(lista_soma[0]?.[`c${i}`] ?? 0))));
+  for (const linha of lista_vinculo) totalPorCampo.set(linha.Campo_entidade_id, linha._count._all);
 
-  return totais;
+  return totalPorCampo;
 }
 
 /**
@@ -128,20 +128,20 @@ export async function valoresPorCampo(db: Banco, entidadeId: bigint): Promise<Ma
  * Cada verificação para no primeiro registro encontrado, então é rápida mesmo em entidades
  * grandes — importante porque roda com a entidade travada.
  */
-export async function camposComValores(db: Banco, entidadeId: bigint, campos: CampoVerificado[]): Promise<Set<bigint>> {
-  if (!campos.length) return new Set();
+export async function listarCampoPreenchido(db: Banco, entidadeId: bigint, lista_campo: CampoVerificado[]): Promise<Set<bigint>> {
+  if (!lista_campo.length) return new Set();
 
-  const verificacoes = campos.map((campo, i) => {
+  const lista_verificacao = lista_campo.map((campo, i) => {
     const consulta =
       campo.tipo === 'relacionamento'
-        ? Prisma.sql`SELECT 1 FROM registros_relacionamentos WHERE Campo_entidade_id = ${campo.id}`
-        : Prisma.sql`SELECT 1 FROM registros WHERE Entidade_id = ${entidadeId} AND JSON_EXISTS(dados, ${caminhoDoCampo(campo.chave)})`;
+        ? Prisma.sql`SELECT 1 FROM registro_relacionamento WHERE Campo_entidade_id = ${campo.id}`
+        : Prisma.sql`SELECT 1 FROM registro WHERE Entidade_id = ${entidadeId} AND JSON_EXISTS(dados, ${caminhoCampo(campo.chave)})`;
 
     return Prisma.sql`EXISTS(${consulta}) AS ${Prisma.raw(`c${i}`)}`;
   });
-  const [linha] = await db.$queryRaw<Record<string, unknown>[]>`SELECT ${Prisma.join(verificacoes)}`;
+  const [linha] = await db.$queryRaw<Record<string, unknown>[]>`SELECT ${Prisma.join(lista_verificacao)}`;
 
-  return new Set(campos.filter((_, i) => Number(linha[`c${i}`]) === 1).map((campo) => campo.id));
+  return new Set(lista_campo.filter((_, i) => Number(linha[`c${i}`]) === 1).map((campo) => campo.id));
 }
 
 export type Referencia = { entidade: string; total: number };
@@ -150,45 +150,45 @@ export type Referencia = { entidade: string; total: number };
  * Registros de OUTRAS entidades que apontam para registros desta entidade (todos os vínculos,
  * inclusive de campos ocultos). Se houver algum, a entidade não pode ser excluída.
  */
-export async function referenciasExternasAEntidade(db: Banco, entidadeId: bigint): Promise<Referencia[]> {
-  const linhas = await db.$queryRaw<{ entidade: string; total: bigint }[]>`
+export async function listarReferenciaEntidade(db: Banco, entidadeId: bigint): Promise<Referencia[]> {
+  const lista_linha = await db.$queryRaw<{ entidade: string; total: bigint }[]>`
     SELECT e.nome AS entidade, COUNT(*) AS total
-    FROM registros_relacionamentos rr
-    JOIN registros destino ON destino.id = rr.Registro_destino_id
-    JOIN campos_entidade c ON c.id = rr.Campo_entidade_id
-    JOIN entidades e ON e.id = c.Entidade_id
+    FROM registro_relacionamento rr
+    JOIN registro destino ON destino.id = rr.Registro_destino_id
+    JOIN campo_entidade c ON c.id = rr.Campo_entidade_id
+    JOIN entidade e ON e.id = c.Entidade_id
     WHERE destino.Entidade_id = ${entidadeId} AND c.Entidade_id <> ${entidadeId}
     GROUP BY e.id, e.nome
     ORDER BY e.nome`;
 
-  return linhas.map((linha) => ({ entidade: linha.entidade, total: Number(linha.total) }));
+  return lista_linha.map((linha) => ({ entidade: linha.entidade, total: Number(linha.total) }));
 }
 
 /** Registros de OUTRAS entidades que apontam para este registro. Se houver algum, ele não pode ser excluído. */
-export async function referenciasExternasAoRegistro(db: Banco, registroId: bigint, entidadeId: bigint): Promise<Referencia[]> {
-  const linhas = await db.$queryRaw<{ entidade: string; total: bigint }[]>`
+export async function listarReferenciaRegistro(db: Banco, registroId: bigint, entidadeId: bigint): Promise<Referencia[]> {
+  const lista_linha = await db.$queryRaw<{ entidade: string; total: bigint }[]>`
     SELECT e.nome AS entidade, COUNT(*) AS total
-    FROM registros_relacionamentos rr
-    JOIN campos_entidade c ON c.id = rr.Campo_entidade_id
-    JOIN entidades e ON e.id = c.Entidade_id
+    FROM registro_relacionamento rr
+    JOIN campo_entidade c ON c.id = rr.Campo_entidade_id
+    JOIN entidade e ON e.id = c.Entidade_id
     WHERE rr.Registro_destino_id = ${registroId} AND c.Entidade_id <> ${entidadeId}
     GROUP BY e.id, e.nome
     ORDER BY e.nome`;
 
-  return linhas.map((linha) => ({ entidade: linha.entidade, total: Number(linha.total) }));
+  return lista_linha.map((linha) => ({ entidade: linha.entidade, total: Number(linha.total) }));
 }
 
 /** "1 registro de Venda aponta" / "3 registros de Venda e 1 registro de Pedido apontam". */
-export function descreverReferencias(referencias: Referencia[]) {
-  const total = referencias.reduce((soma, referencia) => soma + referencia.total, 0);
-  const partes = referencias.map(({ entidade, total }) => `${total} ${total === 1 ? 'registro' : 'registros'} de ${entidade}`).join(' e ');
+export function descreverReferencia(lista_referencia: Referencia[]) {
+  const total = lista_referencia.reduce((soma, referencia) => soma + referencia.total, 0);
+  const descricao = lista_referencia.map(({ entidade, total }) => `${total} ${total === 1 ? 'registro' : 'registros'} de ${entidade}`).join(' e ');
 
-  return `${partes} ${total === 1 ? 'aponta' : 'apontam'}`;
+  return `${descricao} ${total === 1 ? 'aponta' : 'apontam'}`;
 }
 
 /** Campos de outras entidades que apontam para esta (inclusive ocultos), com a entidade de cada um. */
-export async function camposQueApontamPara(db: Banco, entidadeId: bigint) {
-  return db.campos_entidade.findMany({
+export async function listarCampoReferencia(db: Banco, entidadeId: bigint) {
+  return db.campo_entidade.findMany({
     where: { Entidade_destino_id: entidadeId, Entidade_id: { not: entidadeId } },
     orderBy: [{ entidade: { nome: 'asc' } }, { nome: 'asc' }],
     select: { id: true, nome: true, excluido_em: true, entidade: { select: { nome: true } } },

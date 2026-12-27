@@ -3,14 +3,14 @@ import { TelaRegistros } from '@/components/registros/tela-registros';
 import { chaveLayout } from '@/components/registros/tipos';
 import { Badge } from '@/components/ui/badge';
 import { buttonVariants } from '@/components/ui/button';
-import { papelNaArea, podeEditarRegistros } from '@/lib/acesso';
-import { carregarRegistros, contarPendencias, regrasDaEntidade, rotulosDosFiltros } from '@/lib/consulta-registros';
-import { requireSession } from '@/lib/dal';
+import { papelArea, podeEditarRegistro } from '@/lib/acesso';
+import { carregarLote, contarPendencia, listarRegraFormatacao, rotularFiltro } from '@/lib/consulta-registros';
+import { exigirSessao } from '@/lib/dal';
 import { agora } from '@/lib/datas';
 import { prisma } from '@/lib/prisma';
-import { camposDaEntidade, layoutsDaEntidade } from '@/lib/registros';
+import { listarCampo, listarLayout } from '@/lib/registros';
 import { parseId } from '@/lib/schemas/comum';
-import { decodificarFiltros, filtrosPadrao, PARAMETRO_FILTROS, sanitizarFiltros } from '@/lib/schemas/filtros';
+import { decodificarFiltro, filtroPadrao, PARAMETRO_FILTRO, sanitizarFiltro } from '@/lib/schemas/filtros';
 import { Settings2Icon } from 'lucide-react';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
@@ -21,45 +21,45 @@ type Props = { params: Promise<{ id: string; entidadeId: string }>; searchParams
 const parametro = (valor: string | string[] | undefined) => (Array.isArray(valor) ? valor[0] : valor);
 
 export default async function Page({ params, searchParams }: Props) {
-  const usuario = await requireSession();
+  const usuario = await exigirSessao();
   const { id, entidadeId: entidadeTexto } = await params;
   const areaId = parseId(id);
   const entidadeId = parseId(entidadeTexto);
 
   if (!areaId || !entidadeId) notFound();
 
-  const papel = await papelNaArea(areaId, usuario.id);
+  const papel = await papelArea(areaId, usuario.id);
 
   // Sem acesso e inexistente respondem igual, para não revelar que a área existe.
   if (!papel) notFound();
 
-  const entidade = await prisma.entidades.findFirst({
+  const entidade = await prisma.entidade.findFirst({
     where: { id: entidadeId, Espaco_trabalho_id: areaId },
-    select: { nome: true, descricao: true, espacos_trabalho: { select: { nome: true } } },
+    select: { nome: true, descricao: true, espaco_trabalho: { select: { nome: true } } },
   });
 
   if (!entidade) notFound();
 
   const busca = await searchParams;
-  const podeEditar = podeEditarRegistros(papel);
-  const campos = await camposDaEntidade(entidadeId);
-  const colunas = campos.map((campo) => ({ chave: campo.chave, nome: campo.nome, tipo: campo.tipo, formato: campo.formato }));
+  const podeEditar = podeEditarRegistro(papel);
+  const lista_campo = await listarCampo(entidadeId);
+  const lista_coluna = lista_campo.map((campo) => ({ chave: campo.chave, nome: campo.nome, tipo: campo.tipo, formato: campo.formato }));
   // Quem só lê também recebe os layouts: a tabela usa os rótulos do formulário.
-  const layouts = await layoutsDaEntidade(entidadeId, campos);
+  const lista_layout = await listarLayout(entidadeId, lista_campo);
   // Filtros da URL nunca são confiados: só colunas visíveis, operadores do tipo e valores válidos.
-  const filtros = sanitizarFiltros(decodificarFiltros(parametro(busca[PARAMETRO_FILTROS])) ?? filtrosPadrao(), colunas);
+  const filtro = sanitizarFiltro(decodificarFiltro(parametro(busca[PARAMETRO_FILTRO])) ?? filtroPadrao(), lista_coluna);
 
   // Pendências são de quem pode corrigi-las, e só de um formulário que existe.
-  if (!podeEditar || !layouts.some((layout) => chaveLayout(layout) === filtros.pendencias)) filtros.pendencias = null;
+  if (!podeEditar || !lista_layout.some((layout) => chaveLayout(layout) === filtro.pendencias)) filtro.pendencias = null;
 
-  const opcoesConsulta = { lote: Number.parseInt(parametro(busca.lote) ?? '1', 10) || 1, tudo: parametro(busca.tudo) === '1' };
+  const opcaoConsulta = { lote: Number.parseInt(parametro(busca.lote) ?? '1', 10) || 1, tudo: parametro(busca.tudo) === '1' };
 
-  const [consulta, rotulosFiltro, regras, totalEntidade, totaisPendencias] = await Promise.all([
-    carregarRegistros(entidadeId, campos, filtros, podeEditar ? layouts : [], opcoesConsulta),
-    rotulosDosFiltros(filtros, campos),
-    regrasDaEntidade(entidadeId),
-    prisma.registros.count({ where: { Entidade_id: entidadeId } }),
-    podeEditar ? contarPendencias(entidadeId, campos, layouts) : null,
+  const [consulta, rotuloPorId, lista_regra, totalEntidade, totalPendenciaPorLayout] = await Promise.all([
+    carregarLote(entidadeId, lista_campo, filtro, podeEditar ? lista_layout : [], opcaoConsulta),
+    rotularFiltro(filtro, lista_campo),
+    listarRegraFormatacao(entidadeId),
+    prisma.registro.count({ where: { Entidade_id: entidadeId } }),
+    podeEditar ? contarPendencia(entidadeId, lista_campo, lista_layout) : null,
   ]);
 
   const dono = papel === 'dono';
@@ -69,7 +69,7 @@ export default async function Page({ params, searchParams }: Props) {
       <PageHeader
         trilha={[
           dono ? { titulo: 'Minhas áreas', href: '/dashboard' } : { titulo: 'Compartilhados comigo', href: '/dashboard/compartilhados' },
-          { titulo: entidade.espacos_trabalho.nome, href: `/dashboard/areas/${areaId}` },
+          { titulo: entidade.espaco_trabalho.nome, href: `/dashboard/areas/${areaId}` },
           { titulo: entidade.nome },
         ]}
       />
@@ -93,15 +93,15 @@ export default async function Page({ params, searchParams }: Props) {
           entidadeId={entidadeId.toString()}
           dono={dono}
           podeEditar={podeEditar}
-          layouts={layouts}
+          lista_layout={lista_layout}
           layoutInicial={parametro(busca.formulario) ?? null}
-          colunas={colunas}
-          registros={consulta.registros}
-          lote={{ total: consulta.total, bytes: consulta.bytes, lote: consulta.lote, totalLotes: consulta.totalLotes, tudo: consulta.tudo, totalEntidade }}
-          filtros={filtros}
-          rotulosFiltro={rotulosFiltro}
-          regras={regras}
-          totaisPendencias={totaisPendencias}
+          lista_coluna={lista_coluna}
+          lista_registro={consulta.lista_registro}
+          lote={{ total: consulta.total, bytes: consulta.bytes, lote: consulta.lote, totalLote: consulta.totalLote, tudo: consulta.tudo, totalEntidade }}
+          filtro={filtro}
+          rotuloPorId={rotuloPorId}
+          lista_regra={lista_regra}
+          totalPendenciaPorLayout={totalPendenciaPorLayout}
           momento={agora()}
         />
       </div>

@@ -2,56 +2,56 @@ import 'server-only';
 
 import { Prisma } from '@/../prisma/prisma/client';
 import { chaveLayout, type LayoutPreenchimento, type RegistroTabela } from '@/components/registros/tipos';
-import { hoje, inicioDoDiaUtc, somarDias } from '@/lib/datas';
+import { hoje, inicioDiaUtc, somarDia } from '@/lib/datas';
 import { lerNumero } from '@/lib/formatos';
 import { formatarDataHora } from '@/lib/helpers';
 import { peloIndice, temIndice } from '@/lib/indices';
-import { type Banco, caminhoDoCampo } from '@/lib/integridade';
+import { type Banco, caminhoCampo } from '@/lib/integridade';
 import { prisma } from '@/lib/prisma';
-import { type CampoEntidade, chavesDeExibicao, layoutsDaEntidade, lerDados, rotuloDoRegistro } from '@/lib/registros';
+import { type CampoEntidade, chaveExibicao, lerDados, listarLayout, rotuloRegistro } from '@/lib/registros';
 import { ehData, ehNumerico } from '@/lib/schemas/entidades';
-import { type CondicaoFiltro, ehColunaSistema, type Filtros, type PeriodoFiltro, sanitizarFiltros } from '@/lib/schemas/filtros';
+import { type CondicaoFiltro, ehColunaSistema, type Filtro, type PeriodoFiltro, sanitizarFiltro } from '@/lib/schemas/filtros';
 import type { RegraFormatacao } from '@/lib/schemas/formatacao';
-import { pendenciasDoRegistro } from '@/lib/schemas/registros';
+import { pendenciaRegistro } from '@/lib/schemas/registros';
 import type { Selecao } from '@/lib/schemas/selecao';
 
 /**
  * Consulta da tabela de registros, com dois níveis de paginação:
  *
  * - **No banco, por lotes:** os filtros são aplicados em SQL e cada carga traz no máximo
- *   ~{@link LIMITE_LOTE_BYTES} de dados (os mais recentes primeiro). Se o resultado passar disso,
+ *   ~{@link LIMITE_LOTE} de dados (os mais recentes primeiro). Se o resultado passar disso,
  *   a tela navega entre lotes ou pede tudo de uma vez (`tudo`).
  * - **Na tela:** o lote carregado é paginado no navegador (linhas por página à escolha), e os
  *   resumos (soma, média...) são calculados sobre a página e sobre o lote inteiro.
  */
 
 /** Trava de segurança: tamanho aproximado de cada carga. */
-export const LIMITE_LOTE_BYTES = 1_000_000;
+export const LIMITE_LOTE = 1_000_000;
 
 /** Estimativa do que cada linha ocupa além de `dados` (ID, datas, nomes de vínculos...). */
-const BYTES_POR_LINHA = 150;
+const TAMANHO_LINHA = 150;
 
 /** Registros buscados por consulta ao montar a tabela (evita listas `IN` enormes). */
 const PEDACO = 5_000;
 
 export type ResultadoConsulta = {
-  registros: RegistroTabela[];
+  lista_registro: RegistroTabela[];
   /** Registros que atendem aos filtros (em todos os lotes). */
   total: number;
   /** Tamanho aproximado, em bytes, de todos os registros filtrados. */
   bytes: number;
   lote: number;
-  totalLotes: number;
+  totalLote: number;
   tudo: boolean;
 };
 
-const valorJson = (chave: string) => Prisma.sql`JSON_VALUE(r.dados, ${caminhoDoCampo(chave)})`;
+const valorJson = (chave: string) => Prisma.sql`JSON_VALUE(r.dados, ${caminhoCampo(chave)})`;
 
 /**
  * Valor de texto para comparar sem diferenciar maiúsculas nem acentos. A coluna `dados` (JSON)
  * usa colação binária, que diferenciaria "joão" de "João".
  */
-const textoJson = (chave: string) => Prisma.sql`JSON_VALUE(r.dados, ${caminhoDoCampo(chave)}) COLLATE utf8mb4_uca1400_ai_ci`;
+const textoJson = (chave: string) => Prisma.sql`JSON_VALUE(r.dados, ${caminhoCampo(chave)}) COLLATE utf8mb4_uca1400_ai_ci`;
 
 const numeroJson = (chave: string) => Prisma.sql`CAST(${valorJson(chave)} AS DOUBLE)`;
 
@@ -62,13 +62,13 @@ export const escaparLike = (texto: string) => texto.replace(/[\\%_]/g, (caracter
 const dataHoraUtc = (data: Date) => data.toISOString().replace('T', ' ').slice(0, 23);
 
 /** Registros que têm, no campo de relacionamento, um vínculo (com um dos destinos, se informados). */
-function comVinculo(campoId: bigint, destinos?: bigint[]) {
-  const filtroDestino = destinos ? Prisma.sql`AND rr.Registro_destino_id IN (${Prisma.join(destinos)})` : Prisma.empty;
+function comVinculo(campoId: bigint, lista_destino?: bigint[]) {
+  const filtroDestino = lista_destino ? Prisma.sql`AND rr.Registro_destino_id IN (${Prisma.join(lista_destino)})` : Prisma.empty;
 
-  return Prisma.sql`r.id IN (SELECT rr.Registro_origem_id FROM registros_relacionamentos rr WHERE rr.Campo_entidade_id = ${campoId} ${filtroDestino})`;
+  return Prisma.sql`r.id IN (SELECT rr.Registro_origem_id FROM registro_relacionamento rr WHERE rr.Campo_entidade_id = ${campoId} ${filtroDestino})`;
 }
 
-function sqlDaCondicao(condicao: CondicaoFiltro, campo: CampoEntidade): Prisma.Sql {
+function sqlCondicao(condicao: CondicaoFiltro, campo: CampoEntidade): Prisma.Sql {
   const { chave, tipo } = campo;
   const texto = (condicao.valor ?? '').trim();
   const texto2 = (condicao.valor2 ?? '').trim();
@@ -81,9 +81,9 @@ function sqlDaCondicao(condicao: CondicaoFiltro, campo: CampoEntidade): Prisma.S
     case 'algum_de':
       return comVinculo(campo.id, (condicao.ids ?? []).map(BigInt));
     case 'sim':
-      return Prisma.sql`JSON_EXTRACT(r.dados, ${caminhoDoCampo(chave)}) = 'true'`;
+      return Prisma.sql`JSON_EXTRACT(r.dados, ${caminhoCampo(chave)}) = 'true'`;
     case 'nao':
-      return Prisma.sql`JSON_EXTRACT(r.dados, ${caminhoDoCampo(chave)}) = 'false'`;
+      return Prisma.sql`JSON_EXTRACT(r.dados, ${caminhoCampo(chave)}) = 'false'`;
     case 'contem':
       return Prisma.sql`${textoJson(chave)} LIKE ${`%${escaparLike(texto)}%`}`;
     case 'nao_contem':
@@ -91,7 +91,7 @@ function sqlDaCondicao(condicao: CondicaoFiltro, campo: CampoEntidade): Prisma.S
       return Prisma.sql`COALESCE(${textoJson(chave)}, '') NOT LIKE ${`%${escaparLike(texto)}%`}`;
     case 'igual':
       if (ehNumerico(tipo)) return comparar(campo, (valor) => Prisma.sql`${valor} = ${lerNumero(texto, tipo)}`);
-      if (ehData(tipo)) return comparar(campo, (valor) => intervaloDeDias(valor, texto, texto));
+      if (ehData(tipo)) return comparar(campo, (valor) => intervaloDia(valor, texto, texto));
 
       // O índice acha os candidatos; o JSON confirma, porque a colação da coluna difere em casos raros (emojis).
       return temIndice(campo)
@@ -99,7 +99,7 @@ function sqlDaCondicao(condicao: CondicaoFiltro, campo: CampoEntidade): Prisma.S
         : Prisma.sql`${textoJson(chave)} = ${texto}`;
     case 'entre':
       return comparar(campo, (valor) =>
-        ehNumerico(tipo) ? intervalo(valor, lerNumero(texto, tipo), lerNumero(texto2, tipo)) : intervaloDeDias(valor, texto || null, texto2 || null)
+        ehNumerico(tipo) ? intervalo(valor, lerNumero(texto, tipo), lerNumero(texto2, tipo)) : intervaloDia(valor, texto || null, texto2 || null)
       );
   }
 }
@@ -125,214 +125,215 @@ function intervalo(valor: Prisma.Sql, de: number | string | null, ate: number | 
 }
 
 /** Intervalo de dias inteiros: o fim vai até 23:59, para incluir os campos de data e hora (`AAAA-MM-DDTHH:MM`). */
-function intervaloDeDias(valor: Prisma.Sql, de: string | null, ate: string | null) {
+function intervaloDia(valor: Prisma.Sql, de: string | null, ate: string | null) {
   const [inicio, fim] = de && ate && de > ate ? [ate, de] : [de, ate];
 
   return intervalo(valor, inicio, fim && `${fim}T23:59`);
 }
 
-function sqlDoPeriodo({ coluna, de, ate }: PeriodoFiltro, campoPorChave: Map<string, CampoEntidade>): Prisma.Sql[] {
-  const limites: Prisma.Sql[] = [];
+function sqlPeriodo({ coluna, de, ate }: PeriodoFiltro, campoPorChave: Map<string, CampoEntidade>): Prisma.Sql[] {
+  const lista_limite: Prisma.Sql[] = [];
 
   if (ehColunaSistema(coluna)) {
     // Nome da coluna vem de uma lista fixa; os limites são o começo dos dias no fuso da empresa.
     const sql = Prisma.raw(`r.${coluna}`);
 
-    if (de) limites.push(Prisma.sql`${sql} >= ${dataHoraUtc(inicioDoDiaUtc(de))}`);
-    if (ate) limites.push(Prisma.sql`${sql} < ${dataHoraUtc(inicioDoDiaUtc(somarDias(ate, 1)))}`);
+    if (de) lista_limite.push(Prisma.sql`${sql} >= ${dataHoraUtc(inicioDiaUtc(de))}`);
+    if (ate) lista_limite.push(Prisma.sql`${sql} < ${dataHoraUtc(inicioDiaUtc(somarDia(ate, 1)))}`);
   } else {
     const campo = campoPorChave.get(coluna);
 
-    if (campo) limites.push(comparar(campo, (valor) => intervaloDeDias(valor, de, ate)));
+    if (campo) lista_limite.push(comparar(campo, (valor) => intervaloDia(valor, de, ate)));
   }
 
-  return limites;
+  return lista_limite;
 }
 
-/** WHERE da consulta. Os filtros já devem ter passado por `sanitizarFiltros` com os campos visíveis. */
-function sqlDosFiltros(entidadeId: bigint, filtros: Filtros, campos: CampoEntidade[]) {
-  const campoPorChave = new Map(campos.map((campo) => [campo.chave, campo]));
-  const partes = [Prisma.sql`r.Entidade_id = ${entidadeId}`, ...(filtros.periodo ? sqlDoPeriodo(filtros.periodo, campoPorChave) : [])];
+/** WHERE da consulta. Os filtros já devem ter passado por `sanitizarFiltro` com os campos visíveis. */
+function sqlFiltro(entidadeId: bigint, filtro: Filtro, lista_campo: CampoEntidade[]) {
+  const campoPorChave = new Map(lista_campo.map((campo) => [campo.chave, campo]));
+  const lista_parte = [Prisma.sql`r.Entidade_id = ${entidadeId}`, ...(filtro.periodo ? sqlPeriodo(filtro.periodo, campoPorChave) : [])];
 
-  for (const condicao of filtros.condicoes) {
+  for (const condicao of filtro.condicoes) {
     const campo = campoPorChave.get(condicao.chave);
 
-    if (campo) partes.push(sqlDaCondicao(condicao, campo));
+    if (campo) lista_parte.push(sqlCondicao(condicao, campo));
   }
 
-  return Prisma.join(partes, ' AND ');
+  return Prisma.join(lista_parte, ' AND ');
 }
 
 /**
  * Carrega um lote de registros que atendem aos filtros, do mais recente ao mais antigo.
  *
  * Uma única consulta aplica os filtros e devolve só ID e tamanho de cada registro (o JSON é
- * lido uma vez); os lotes são montados aqui, em ordem, até ~{@link LIMITE_LOTE_BYTES} cada.
+ * lido uma vez); os lotes são montados aqui, em ordem, até ~{@link LIMITE_LOTE} cada.
  * Depois, só os registros do lote escolhido são buscados por inteiro.
  */
-export async function carregarRegistros(
+export async function carregarLote(
   entidadeId: bigint,
-  campos: CampoEntidade[],
-  filtros: Filtros,
-  layouts: LayoutPreenchimento[],
-  opcoes: { lote: number; tudo: boolean }
+  lista_campo: CampoEntidade[],
+  filtro: Filtro,
+  lista_layout: LayoutPreenchimento[],
+  opcao: { lote: number; tudo: boolean }
 ): Promise<ResultadoConsulta> {
-  const encontrados = await encontrarRegistros(prisma, entidadeId, campos, filtros);
-  const lotes: bigint[][] = [[]];
+  const lista_encontrado = await listarRegistroFiltrado(prisma, entidadeId, lista_campo, filtro);
+  const lista_lote: bigint[][] = [[]];
   let ocupado = 0;
   let bytes = 0;
 
-  for (const { id, tamanho } of encontrados) {
-    const linha = tamanho + BYTES_POR_LINHA;
+  for (const { id, tamanho } of lista_encontrado) {
+    const linha = tamanho + TAMANHO_LINHA;
 
     // Lote cheio: o registro abre o próximo (um registro sozinho nunca fica sem lote).
-    if (!opcoes.tudo && ocupado + linha > LIMITE_LOTE_BYTES && lotes[lotes.length - 1].length) {
-      lotes.push([]);
+    if (!opcao.tudo && ocupado + linha > LIMITE_LOTE && lista_lote[lista_lote.length - 1].length) {
+      lista_lote.push([]);
       ocupado = 0;
     }
 
-    lotes[lotes.length - 1].push(id);
+    lista_lote[lista_lote.length - 1].push(id);
     ocupado += linha;
     bytes += linha;
   }
 
-  const lote = Math.min(Math.max(1, opcoes.lote), lotes.length);
+  const lote = Math.min(Math.max(1, opcao.lote), lista_lote.length);
 
   return {
-    registros: await montarLinhas(lotes[lote - 1], campos, layouts),
-    total: encontrados.length,
+    lista_registro: await montarLinha(lista_lote[lote - 1], lista_campo, lista_layout),
+    total: lista_encontrado.length,
     bytes,
     lote,
-    totalLotes: lotes.length,
-    tudo: opcoes.tudo,
+    totalLote: lista_lote.length,
+    tudo: opcao.tudo,
   };
 }
 
 /**
  * Registros da entidade que atendem aos filtros (do mais recente ao mais antigo), só com ID e
- * tamanho de `dados`. Os filtros já devem ter passado por `sanitizarFiltros`.
+ * tamanho de `dados`. Os filtros já devem ter passado por `sanitizarFiltro`.
  */
-export async function encontrarRegistros(db: Banco, entidadeId: bigint, campos: CampoEntidade[], filtros: Filtros) {
-  const linhas = await db.$queryRaw<{ id: bigint; tamanho: unknown }[]>`
-    SELECT r.id, LENGTH(r.dados) AS tamanho FROM registros r WHERE ${sqlDosFiltros(entidadeId, filtros, campos)} ORDER BY r.id DESC`;
+export async function listarRegistroFiltrado(db: Banco, entidadeId: bigint, lista_campo: CampoEntidade[], filtro: Filtro) {
+  const lista_linha = await db.$queryRaw<{ id: bigint; tamanho: unknown }[]>`
+    SELECT r.id, LENGTH(r.dados) AS tamanho FROM registro r WHERE ${sqlFiltro(entidadeId, filtro, lista_campo)} ORDER BY r.id DESC`;
 
-  const encontrados = linhas.map((linha) => ({ id: BigInt(linha.id), tamanho: Number(linha.tamanho) }));
+  const lista_encontrado = lista_linha.map((linha) => ({ id: BigInt(linha.id), tamanho: Number(linha.tamanho) }));
 
-  if (!filtros.pendencias) return encontrados;
+  if (!filtro.pendencias) return lista_encontrado;
 
-  const layout = (await layoutsDaEntidade(entidadeId, campos, db)).find((item) => chaveLayout(item) === filtros.pendencias);
+  const layout = (await listarLayout(entidadeId, lista_campo, db)).find((item) => chaveLayout(item) === filtro.pendencias);
 
   // Formulário excluído no meio do caminho: sem regras para conferir, nada está pendente.
   if (!layout) return [];
 
-  const pendentes = new Set(
-    await idsPendentes(
+  const lista_id_pendente = new Set(
+    await listarIdPendente(
       db,
-      encontrados.map((linha) => linha.id),
-      campos,
+      lista_encontrado.map((linha) => linha.id),
+      lista_campo,
       layout
     )
   );
 
-  return encontrados.filter((linha) => pendentes.has(linha.id));
+  return lista_encontrado.filter((linha) => lista_id_pendente.has(linha.id));
 }
 
 /** Alguma coisa no formulário pode deixar um registro salvo em desacordo? */
-const temRegras = (layout: LayoutPreenchimento) => layout.linhas.flat().some((campo) => campo.obrigatorio || campo.regras.length);
+const temRegra = (layout: LayoutPreenchimento) => layout.lista_linha.flat().some((campo) => campo.obrigatorio || campo.lista_regra.length);
 
 /** Pendências do registro neste formulário, pela chave do campo. */
-const pendenciasNoLayout = (registro: RegistroCompleto, layout: LayoutPreenchimento) =>
-  pendenciasDoRegistro(layout.linhas.flat(), registro.valores, registro.objetos, [hoje(), ...registro.dias]);
+const pendenciaLayout = (registro: RegistroCompleto, layout: LayoutPreenchimento) =>
+  pendenciaRegistro(layout.lista_linha.flat(), registro.valorPorChave, registro.objetoPorChave, [hoje(), ...registro.lista_dia]);
 
 /**
  * Registros em desacordo com o formulário. A conferência usa as mesmas funções da validação
  * (não é traduzida para SQL): o que o filtro mostra é exatamente o que o formulário recusaria.
  */
-async function idsPendentes(db: Banco, ids: bigint[], campos: CampoEntidade[], layout: LayoutPreenchimento) {
-  const pendentes: bigint[] = [];
+async function listarIdPendente(db: Banco, lista_id: bigint[], lista_campo: CampoEntidade[], layout: LayoutPreenchimento) {
+  const lista_id_pendente: bigint[] = [];
 
-  if (!temRegras(layout)) return pendentes;
+  if (!temRegra(layout)) return lista_id_pendente;
 
-  for await (const pedaco of registrosCompletos(ids, campos, db))
-    for (const registro of pedaco) if (Object.keys(pendenciasNoLayout(registro, layout)).length) pendentes.push(registro.id);
+  for await (const pedaco of lerRegistroCompleto(lista_id, lista_campo, db))
+    for (const registro of pedaco) if (Object.keys(pendenciaLayout(registro, layout)).length) lista_id_pendente.push(registro.id);
 
-  return pendentes;
+  return lista_id_pendente;
 }
 
 /** Até este tamanho, as pendências da entidade inteira são contadas a cada abertura da tela. */
-const LIMITE_CONTAGEM_PENDENCIAS = 5_000;
+const LIMITE_CONTAGEM_PENDENCIA = 5_000;
 
 /**
  * Quantos registros da entidade (de qualquer período) têm pendências em cada formulário.
  *
  * @returns `null` em entidades grandes, onde contar a cada abertura custaria caro; o filtro continua funcionando.
  */
-export async function contarPendencias(entidadeId: bigint, campos: CampoEntidade[], layouts: LayoutPreenchimento[]): Promise<Record<string, number> | null> {
-  const totais = Object.fromEntries(layouts.map((layout) => [chaveLayout(layout), 0]));
-  const comRegras = layouts.filter(temRegras);
+export async function contarPendencia(
+  entidadeId: bigint,
+  lista_campo: CampoEntidade[],
+  lista_layout: LayoutPreenchimento[]
+): Promise<Record<string, number> | null> {
+  const totalPorLayout = Object.fromEntries(lista_layout.map((layout) => [chaveLayout(layout), 0]));
+  const lista_layout_regra = lista_layout.filter(temRegra);
 
-  if (!comRegras.length) return totais;
+  if (!lista_layout_regra.length) return totalPorLayout;
 
-  const registros = await prisma.registros.findMany({ where: { Entidade_id: entidadeId }, select: { id: true }, take: LIMITE_CONTAGEM_PENDENCIAS + 1 });
+  const lista_registro = await prisma.registro.findMany({ where: { Entidade_id: entidadeId }, select: { id: true }, take: LIMITE_CONTAGEM_PENDENCIA + 1 });
 
-  if (registros.length > LIMITE_CONTAGEM_PENDENCIAS) return null;
+  if (lista_registro.length > LIMITE_CONTAGEM_PENDENCIA) return null;
 
-  for await (const pedaco of registrosCompletos(
-    registros.map((registro) => registro.id),
-    campos
+  for await (const pedaco of lerRegistroCompleto(
+    lista_registro.map((registro) => registro.id),
+    lista_campo
   ))
-    for (const registro of pedaco) for (const layout of comRegras) if (Object.keys(pendenciasNoLayout(registro, layout)).length) totais[chaveLayout(layout)]++;
+    for (const registro of pedaco)
+      for (const layout of lista_layout_regra) if (Object.keys(pendenciaLayout(registro, layout)).length) totalPorLayout[chaveLayout(layout)]++;
 
-  return totais;
+  return totalPorLayout;
 }
 
 /** Registro com os valores dos campos visíveis e o registro escolhido em cada relacionamento. */
 export type RegistroCompleto = {
   id: bigint;
-  valores: Record<string, unknown>;
-  relacionamentos: RegistroTabela['relacionamentos'];
+  valorPorChave: Record<string, unknown>;
+  relacionamentoPorChave: RegistroTabela['relacionamentoPorChave'];
   /** Valores do registro escolhido em cada relacionamento, para conferir regras. Não vai para a tela. */
-  objetos: Record<string, Record<string, unknown>>;
+  objetoPorChave: Record<string, Record<string, unknown>>;
   criado_em: Date;
   atualizado_em: Date;
   /** Nome da última pessoa que cadastrou ou alterou o registro. */
   atualizado_por: string;
   /** Dias em que foi cadastrado e alterado pela última vez. */
-  dias: string[];
+  lista_dia: string[];
 };
 
 /**
  * Busca os registros por inteiro, na ordem dos IDs, em pedaços de {@link PEDACO} (para não
  * montar listas `IN` enormes nem segurar tudo de uma vez ao exportar).
  */
-export async function* registrosCompletos(ids: bigint[], campos: CampoEntidade[], db: Banco = prisma): AsyncGenerator<RegistroCompleto[]> {
-  const chavesSimples = campos.filter((campo) => campo.tipo !== 'relacionamento').map((campo) => campo.chave);
-  const chavePorCampo = new Map(campos.map((campo) => [campo.id, campo.chave]));
-  const destinos = [...new Set(campos.flatMap((campo) => (campo.Entidade_destino_id ? [campo.Entidade_destino_id] : [])))];
-  const exibicao = await chavesDeExibicao(destinos, db);
+export async function* lerRegistroCompleto(lista_id: bigint[], lista_campo: CampoEntidade[], db: Banco = prisma): AsyncGenerator<RegistroCompleto[]> {
+  const lista_chave_simples = lista_campo.filter((campo) => campo.tipo !== 'relacionamento').map((campo) => campo.chave);
+  const chavePorCampo = new Map(lista_campo.map((campo) => [campo.id, campo.chave]));
+  const lista_destino = [...new Set(lista_campo.flatMap((campo) => (campo.Entidade_destino_id ? [campo.Entidade_destino_id] : [])))];
+  const exibicao = await chaveExibicao(lista_destino, db);
 
-  for (let inicio = 0; inicio < ids.length; inicio += PEDACO) {
-    const pedaco = ids.slice(inicio, inicio + PEDACO);
-    const registros = await db.registros.findMany({
+  for (let inicio = 0; inicio < lista_id.length; inicio += PEDACO) {
+    const pedaco = lista_id.slice(inicio, inicio + PEDACO);
+    const lista_registro = await db.registro.findMany({
       where: { id: { in: pedaco } },
       select: {
         id: true,
         dados: true,
         criado_em: true,
         atualizado_em: true,
-        usuarios_registros_Usuario_atualizador_idTousuarios: { select: { nome: true } },
-        registros_relacionamentos_registros_relacionamentos_Registro_origem_idToregistros: {
+        atualizador: { select: { nome: true } },
+        lista_relacionamento: {
           where: { Campo_entidade_id: { in: [...chavePorCampo.keys()] } },
           orderBy: { ordem: 'asc' },
-          select: {
-            Campo_entidade_id: true,
-            Registro_destino_id: true,
-            registros_registros_relacionamentos_Registro_destino_idToregistros: { select: { Entidade_id: true, dados: true } },
-          },
+          select: { Campo_entidade_id: true, Registro_destino_id: true, destino: { select: { Entidade_id: true, dados: true } } },
         },
       },
     });
-    const porId = new Map(registros.map((registro) => [registro.id, registro]));
+    const porId = new Map(lista_registro.map((registro) => [registro.id, registro]));
 
     // Na ordem pedida; um registro apagado no meio do caminho simplesmente não aparece.
     yield pedaco.flatMap((id) => {
@@ -341,20 +342,20 @@ export async function* registrosCompletos(ids: bigint[], campos: CampoEntidade[]
       if (!registro) return [];
 
       const dados = lerDados(registro.dados);
-      const relacionamentos: RegistroTabela['relacionamentos'] = {};
-      const objetos: RegistroCompleto['objetos'] = {};
+      const relacionamentoPorChave: RegistroTabela['relacionamentoPorChave'] = {};
+      const objetoPorChave: RegistroCompleto['objetoPorChave'] = {};
 
-      for (const vinculo of registro.registros_relacionamentos_registros_relacionamentos_Registro_origem_idToregistros) {
+      for (const vinculo of registro.lista_relacionamento) {
         const chave = chavePorCampo.get(vinculo.Campo_entidade_id)!;
-        const destino = vinculo.registros_registros_relacionamentos_Registro_destino_idToregistros;
+        const destino = vinculo.destino;
 
         // Campo com um registro só: vale o primeiro vínculo.
-        if (relacionamentos[chave]) continue;
+        if (relacionamentoPorChave[chave]) continue;
 
-        objetos[chave] = lerDados(destino.dados);
-        relacionamentos[chave] = {
+        objetoPorChave[chave] = lerDados(destino.dados);
+        relacionamentoPorChave[chave] = {
           id: vinculo.Registro_destino_id.toString(),
-          rotulo: rotuloDoRegistro(vinculo.Registro_destino_id, destino.dados, exibicao.get(destino.Entidade_id)),
+          rotulo: rotuloRegistro(vinculo.Registro_destino_id, destino.dados, exibicao.get(destino.Entidade_id)),
         };
       }
 
@@ -362,13 +363,13 @@ export async function* registrosCompletos(ids: bigint[], campos: CampoEntidade[]
         {
           id: registro.id,
           // Só campos visíveis: valores de campos ocultos não saem do servidor.
-          valores: Object.fromEntries(chavesSimples.filter((chave) => chave in dados).map((chave) => [chave, dados[chave]])),
-          relacionamentos,
-          objetos,
+          valorPorChave: Object.fromEntries(lista_chave_simples.filter((chave) => chave in dados).map((chave) => [chave, dados[chave]])),
+          relacionamentoPorChave,
+          objetoPorChave,
           criado_em: registro.criado_em,
           atualizado_em: registro.atualizado_em,
-          atualizado_por: registro.usuarios_registros_Usuario_atualizador_idTousuarios.nome,
-          dias: [...new Set([hoje(registro.criado_em), hoje(registro.atualizado_em)])],
+          atualizado_por: registro.atualizador.nome,
+          lista_dia: [...new Set([hoje(registro.criado_em), hoje(registro.atualizado_em)])],
         },
       ];
     });
@@ -376,60 +377,62 @@ export async function* registrosCompletos(ids: bigint[], campos: CampoEntidade[]
 }
 
 /** Monta as linhas da tabela (na ordem dos IDs), com os nomes dos registros relacionados e as pendências em cada formulário. */
-async function montarLinhas(ids: bigint[], campos: CampoEntidade[], layouts: LayoutPreenchimento[]): Promise<RegistroTabela[]> {
-  const linhas: RegistroTabela[] = [];
-  const comRegras = layouts.filter(temRegras);
+async function montarLinha(lista_id: bigint[], lista_campo: CampoEntidade[], lista_layout: LayoutPreenchimento[]): Promise<RegistroTabela[]> {
+  const lista_linha: RegistroTabela[] = [];
+  const lista_layout_regra = lista_layout.filter(temRegra);
 
-  for await (const pedaco of registrosCompletos(ids, campos))
+  for await (const pedaco of lerRegistroCompleto(lista_id, lista_campo))
     for (const registro of pedaco)
-      linhas.push({
+      lista_linha.push({
         id: registro.id.toString(),
-        valores: registro.valores,
-        relacionamentos: registro.relacionamentos,
+        valorPorChave: registro.valorPorChave,
+        relacionamentoPorChave: registro.relacionamentoPorChave,
         criadoEm: formatarDataHora(registro.criado_em),
         atualizadoEm: formatarDataHora(registro.atualizado_em),
         atualizadoPor: registro.atualizado_por,
-        dias: registro.dias,
-        pendencias: Object.fromEntries(
-          comRegras.map((layout) => [chaveLayout(layout), pendenciasNoLayout(registro, layout)] as const).filter(([, itens]) => Object.keys(itens).length)
+        lista_dia: registro.lista_dia,
+        pendenciaPorLayout: Object.fromEntries(
+          lista_layout_regra
+            .map((layout) => [chaveLayout(layout), pendenciaLayout(registro, layout)] as const)
+            .filter(([, pendencia]) => Object.keys(pendencia).length)
         ),
       });
 
-  return linhas;
+  return lista_linha;
 }
 
 /** Nomes dos registros escolhidos nos filtros "é um de", para exibir na tela (por ID). */
-export async function rotulosDosFiltros(filtros: Filtros, campos: CampoEntidade[]): Promise<Record<string, string>> {
-  const campoPorChave = new Map(campos.map((campo) => [campo.chave, campo]));
-  const pedidos = filtros.condicoes.flatMap((condicao) => {
+export async function rotularFiltro(filtro: Filtro, lista_campo: CampoEntidade[]): Promise<Record<string, string>> {
+  const campoPorChave = new Map(lista_campo.map((campo) => [campo.chave, campo]));
+  const lista_pedido = filtro.condicoes.flatMap((condicao) => {
     const destino = campoPorChave.get(condicao.chave)?.Entidade_destino_id;
 
     return condicao.op === 'algum_de' && destino ? (condicao.ids ?? []).map((id) => ({ id: BigInt(id), destino })) : [];
   });
 
-  if (!pedidos.length) return {};
+  if (!lista_pedido.length) return {};
 
-  const exibicao = await chavesDeExibicao([...new Set(pedidos.map((pedido) => pedido.destino))]);
-  const registros = await prisma.registros.findMany({
+  const exibicao = await chaveExibicao([...new Set(lista_pedido.map((pedido) => pedido.destino))]);
+  const lista_registro = await prisma.registro.findMany({
     // Só registros das entidades de destino dos campos: um ID qualquer na URL não revela nada.
-    where: { OR: pedidos.map((pedido) => ({ id: pedido.id, Entidade_id: pedido.destino })) },
+    where: { OR: lista_pedido.map((pedido) => ({ id: pedido.id, Entidade_id: pedido.destino })) },
     select: { id: true, Entidade_id: true, dados: true },
   });
 
   return Object.fromEntries(
-    registros.map((registro) => [registro.id.toString(), rotuloDoRegistro(registro.id, registro.dados, exibicao.get(registro.Entidade_id))])
+    lista_registro.map((registro) => [registro.id.toString(), rotuloRegistro(registro.id, registro.dados, exibicao.get(registro.Entidade_id))])
   );
 }
 
 /** Regras de formatação das colunas visíveis da entidade, na ordem de aplicação. */
-export async function regrasDaEntidade(entidadeId: bigint): Promise<RegraFormatacao[]> {
-  const regras = await prisma.regras_formatacao.findMany({
-    where: { campos_entidade: { Entidade_id: entidadeId, excluido_em: null } },
+export async function listarRegraFormatacao(entidadeId: bigint): Promise<RegraFormatacao[]> {
+  const lista_regra = await prisma.regra_formatacao.findMany({
+    where: { campo_entidade: { Entidade_id: entidadeId, excluido_em: null } },
     orderBy: [{ ordem: 'asc' }, { id: 'asc' }],
-    select: { operador: true, valor: true, valor2: true, cor: true, negrito: true, campos_entidade: { select: { chave: true } } },
+    select: { operador: true, valor: true, valor2: true, cor: true, negrito: true, campo_entidade: { select: { chave: true } } },
   });
 
-  return regras.map(({ campos_entidade, ...regra }) => ({ ...regra, chave: campos_entidade.chave }) as RegraFormatacao);
+  return lista_regra.map(({ campo_entidade, ...regra }) => ({ ...regra, chave: campo_entidade.chave }) as RegraFormatacao);
 }
 
 /**
@@ -437,22 +440,22 @@ export async function regrasDaEntidade(entidadeId: bigint): Promise<RegraFormata
  * própria entidade (IDs de outras entidades são descartados). Na seleção por filtros,
  * `mudou` indica que o número de registros não é mais o que a pessoa viu.
  */
-export async function idsDaSelecao(db: Banco, entidadeId: bigint, campos: CampoEntidade[], selecao: Selecao) {
-  if ('filtros' in selecao) {
-    const ids = (await encontrarRegistros(db, entidadeId, campos, sanitizarFiltros(selecao.filtros, campos))).map((linha) => linha.id);
+export async function resolverSelecao(db: Banco, entidadeId: bigint, lista_campo: CampoEntidade[], selecao: Selecao) {
+  if ('filtro' in selecao) {
+    const lista_id = (await listarRegistroFiltrado(db, entidadeId, lista_campo, sanitizarFiltro(selecao.filtro, lista_campo))).map((linha) => linha.id);
 
-    return { ids, mudou: ids.length !== selecao.esperado };
+    return { lista_id, mudou: lista_id.length !== selecao.esperado };
   }
 
-  const pedidos = [...new Set(selecao.ids)].map(BigInt);
-  const ids: bigint[] = [];
+  const lista_pedido = [...new Set(selecao.lista_id)].map(BigInt);
+  const lista_id: bigint[] = [];
 
-  for (let inicio = 0; inicio < pedidos.length; inicio += PEDACO) {
-    const linhas = await db.$queryRaw<{ id: bigint }[]>`
-      SELECT id FROM registros WHERE Entidade_id = ${entidadeId} AND id IN (${Prisma.join(pedidos.slice(inicio, inicio + PEDACO))})`;
+  for (let inicio = 0; inicio < lista_pedido.length; inicio += PEDACO) {
+    const lista_linha = await db.$queryRaw<{ id: bigint }[]>`
+      SELECT id FROM registro WHERE Entidade_id = ${entidadeId} AND id IN (${Prisma.join(lista_pedido.slice(inicio, inicio + PEDACO))})`;
 
-    ids.push(...linhas.map((linha) => BigInt(linha.id)));
+    lista_id.push(...lista_linha.map((linha) => BigInt(linha.id)));
   }
 
-  return { ids: ids.sort((a, b) => (a < b ? 1 : -1)), mudou: false };
+  return { lista_id: lista_id.sort((a, b) => (a < b ? 1 : -1)), mudou: false };
 }

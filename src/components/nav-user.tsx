@@ -15,10 +15,10 @@ import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from '@/c
 import { ChevronsUpDownIcon, LogOutIcon, SlidersHorizontalIcon, UserRoundIcon } from 'lucide-react';
 import { useTransition } from 'react';
 
-export function NavUser({ user }: { user: { name: string; email: string } }) {
+export function NavUser({ usuario }: { usuario: { name: string; email: string } }) {
   const { isMobile } = useSidebar();
   const [saindo, startTransition] = useTransition();
-  const iniciais = user.name
+  const iniciais = usuario.name
     .split(' ')
     .filter(Boolean)
     .slice(0, 2)
@@ -31,8 +31,8 @@ export function NavUser({ user }: { user: { name: string; email: string } }) {
         <AvatarFallback>{iniciais}</AvatarFallback>
       </Avatar>
       <div className="grid flex-1 text-left text-sm leading-tight">
-        <span className="truncate font-medium">{user.name}</span>
-        <span className="text-muted-foreground truncate text-xs">{user.email}</span>
+        <span className="truncate font-medium">{usuario.name}</span>
+        <span className="text-muted-foreground truncate text-xs">{usuario.email}</span>
       </div>
     </>
   );

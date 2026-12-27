@@ -5,7 +5,7 @@ import type { CampoPreenchimento, LayoutPreenchimento } from '@/components/regis
 import type { Banco } from '@/lib/integridade';
 import { prisma } from '@/lib/prisma';
 import { type FormatoCampo, lerFormato, type TipoCampo } from '@/lib/schemas/entidades';
-import { COLUNAS_GRADE, type Largura } from '@/lib/schemas/formularios';
+import { type Largura, TOTAL_COLUNA_GRADE } from '@/lib/schemas/formularios';
 import { type Atributo, lerConfig } from '@/lib/schemas/regras';
 
 export type CampoEntidade = {
@@ -20,10 +20,10 @@ export type CampoEntidade = {
   destinoNome: string | null;
   formato: FormatoCampo;
   /** Campos simples e visíveis da entidade de destino (só em relacionamentos), usados nas regras do objeto. */
-  atributos: Atributo[];
+  lista_atributo: Atributo[];
 };
 
-/** Lê `registros.dados`; qualquer coisa que não seja um objeto JSON vira `{}`. */
+/** Lê `registro.dados`; qualquer coisa que não seja um objeto JSON vira `{}`. */
 export function lerDados(texto: string): Record<string, unknown> {
   try {
     const dados = JSON.parse(texto);
@@ -35,18 +35,18 @@ export function lerDados(texto: string): Record<string, unknown> {
 }
 
 /** Campos de uma entidade de destino que podem ser usados em regras de objeto. */
-export const selecaoAtributos = {
+export const selecaoAtributo = {
   where: { excluido_em: null, tipo: { not: 'relacionamento' } },
   orderBy: [{ ordem: 'asc' }, { id: 'asc' }],
   select: { chave: true, nome: true, tipo: true, configuracao: true },
-} satisfies Prisma.entidades$camposArgs;
+} satisfies Prisma.entidade$lista_campoArgs;
 
-export const paraAtributos = (campos: { chave: string; nome: string; tipo: string; configuracao: string | null }[]): Atributo[] =>
-  campos.map(({ chave, nome, tipo, configuracao }) => ({ chave, nome, tipo: tipo as TipoCampo, formato: lerFormato(configuracao) }));
+export const listarAtributo = (lista_campo: { chave: string; nome: string; tipo: string; configuracao: string | null }[]): Atributo[] =>
+  lista_campo.map(({ chave, nome, tipo, configuracao }) => ({ chave, nome, tipo: tipo as TipoCampo, formato: lerFormato(configuracao) }));
 
 /** Campos visíveis da entidade (os excluídos ficam ocultos), na ordem definida pelo dono. */
-export async function camposDaEntidade(entidadeId: bigint, db: Banco = prisma): Promise<CampoEntidade[]> {
-  const campos = await db.campos_entidade.findMany({
+export async function listarCampo(entidadeId: bigint, db: Banco = prisma): Promise<CampoEntidade[]> {
+  const lista_campo = await db.campo_entidade.findMany({
     where: { Entidade_id: entidadeId, excluido_em: null },
     orderBy: [{ ordem: 'asc' }, { id: 'asc' }],
     select: {
@@ -59,16 +59,16 @@ export async function camposDaEntidade(entidadeId: bigint, db: Banco = prisma): 
       indexado: true,
       configuracao: true,
       Entidade_destino_id: true,
-      entidade_destino: { select: { nome: true, campos: selecaoAtributos } },
+      entidade_destino: { select: { nome: true, lista_campo: selecaoAtributo } },
     },
   });
 
-  return campos.map(({ entidade_destino, configuracao, ...campo }) => ({
+  return lista_campo.map(({ entidade_destino, configuracao, ...campo }) => ({
     ...campo,
     tipo: campo.tipo as TipoCampo,
     formato: lerFormato(configuracao),
     destinoNome: entidade_destino?.nome ?? null,
-    atributos: campo.tipo === 'relacionamento' ? paraAtributos(entidade_destino?.campos ?? []) : [],
+    lista_atributo: campo.tipo === 'relacionamento' ? listarAtributo(entidade_destino?.lista_campo ?? []) : [],
   }));
 }
 
@@ -80,8 +80,8 @@ function paraPreenchimento(campo: CampoEntidade, apresentacao: Partial<CampoPree
     rotulo: campo.nome,
     obrigatorio: campo.obrigatorio,
     formato: campo.formato,
-    regras: [],
-    atributos: campo.atributos,
+    lista_regra: [],
+    lista_atributo: campo.lista_atributo,
     padrao: null,
     largura: 12,
     placeholder: '',
@@ -96,16 +96,16 @@ function paraPreenchimento(campo: CampoEntidade, apresentacao: Partial<CampoPree
  * Layout usado enquanto a entidade não tem formulário: todos os campos, dois por
  * linha; texto longo (e quem sobrar sozinho na linha) ocupa a linha inteira.
  */
-export function layoutPadrao(campos: CampoEntidade[]): LayoutPreenchimento {
-  const linhas: CampoPreenchimento[][] = [];
+export function layoutPadrao(lista_campo: CampoEntidade[]): LayoutPreenchimento {
+  const lista_linha: CampoPreenchimento[][] = [];
   let atual: CampoPreenchimento[] = [];
   let ocupado = 0;
 
-  for (const campo of campos) {
+  for (const campo of lista_campo) {
     const largura: Largura = campo.tipo === 'texto_longo' ? 12 : 6;
 
-    if (ocupado + largura > COLUNAS_GRADE) {
-      linhas.push(atual);
+    if (ocupado + largura > TOTAL_COLUNA_GRADE) {
+      lista_linha.push(atual);
       atual = [];
       ocupado = 0;
     }
@@ -114,26 +114,31 @@ export function layoutPadrao(campos: CampoEntidade[]): LayoutPreenchimento {
     ocupado += largura;
   }
 
-  if (atual.length) linhas.push(atual);
+  if (atual.length) lista_linha.push(atual);
 
-  return { id: null, nome: 'Formulário padrão', descricao: '', linhas: linhas.map((linha) => (linha.length === 1 ? [{ ...linha[0], largura: 12 }] : linha)) };
+  return {
+    id: null,
+    nome: 'Formulário padrão',
+    descricao: '',
+    lista_linha: lista_linha.map((linha) => (linha.length === 1 ? [{ ...linha[0], largura: 12 }] : linha)),
+  };
 }
 
 const selecaoFormulario = {
   id: true,
   nome: true,
   descricao: true,
-  campos_formulario: {
+  lista_campo: {
     orderBy: [{ linha: 'asc' }, { ordem: 'asc' }],
     select: { Campo_entidade_id: true, rotulo: true, placeholder: true, descricao: true, obrigatorio: true, configuracao: true, linha: true, largura: true },
   },
-} satisfies Prisma.formulariosSelect;
+} satisfies Prisma.formularioSelect;
 
 type FormularioSalvo = {
   id: bigint;
   nome: string;
   descricao: string | null;
-  campos_formulario: {
+  lista_campo: {
     Campo_entidade_id: bigint;
     rotulo: string | null;
     placeholder: string | null;
@@ -145,18 +150,18 @@ type FormularioSalvo = {
   }[];
 };
 
-function montarLayout(formulario: FormularioSalvo, campos: CampoEntidade[]): LayoutPreenchimento {
-  const camposPorId = new Map(campos.map((campo) => [campo.id, campo]));
-  const linhas = new Map<number, CampoPreenchimento[]>();
+function montarLayout(formulario: FormularioSalvo, lista_campo: CampoEntidade[]): LayoutPreenchimento {
+  const campoPorId = new Map(lista_campo.map((campo) => [campo.id, campo]));
+  const itemPorLinha = new Map<number, CampoPreenchimento[]>();
 
-  for (const item of formulario.campos_formulario) {
-    const campo = camposPorId.get(item.Campo_entidade_id);
+  for (const item of formulario.lista_campo) {
+    const campo = campoPorId.get(item.Campo_entidade_id);
 
     if (!campo) continue;
 
-    const itens = linhas.get(item.linha) ?? [];
+    const lista_item = itemPorLinha.get(item.linha) ?? [];
 
-    itens.push(
+    lista_item.push(
       paraPreenchimento(campo, {
         rotulo: item.rotulo ?? campo.nome,
         placeholder: item.placeholder ?? '',
@@ -167,17 +172,17 @@ function montarLayout(formulario: FormularioSalvo, campos: CampoEntidade[]): Lay
         largura: item.largura as Largura,
       })
     );
-    linhas.set(item.linha, itens);
+    itemPorLinha.set(item.linha, lista_item);
   }
 
-  return { id: formulario.id.toString(), nome: formulario.nome, descricao: formulario.descricao ?? '', linhas: [...linhas.values()] };
+  return { id: formulario.id.toString(), nome: formulario.nome, descricao: formulario.descricao ?? '', lista_linha: [...itemPorLinha.values()] };
 }
 
 /** Formulários da entidade prontos para preencher; sem nenhum, o layout padrão. */
-export async function layoutsDaEntidade(entidadeId: bigint, campos: CampoEntidade[], db: Banco = prisma): Promise<LayoutPreenchimento[]> {
-  const formularios = await db.formularios.findMany({ where: { Entidade_id: entidadeId }, orderBy: { id: 'asc' }, select: selecaoFormulario });
+export async function listarLayout(entidadeId: bigint, lista_campo: CampoEntidade[], db: Banco = prisma): Promise<LayoutPreenchimento[]> {
+  const lista_formulario = await db.formulario.findMany({ where: { Entidade_id: entidadeId }, orderBy: { id: 'asc' }, select: selecaoFormulario });
 
-  return formularios.length ? formularios.map((formulario) => montarLayout(formulario, campos)) : [layoutPadrao(campos)];
+  return lista_formulario.length ? lista_formulario.map((formulario) => montarLayout(formulario, lista_campo)) : [layoutPadrao(lista_campo)];
 }
 
 /**
@@ -186,36 +191,36 @@ export async function layoutsDaEntidade(entidadeId: bigint, campos: CampoEntidad
  *
  * @returns `null` se o formulário não existir ou não for da entidade.
  */
-export async function layoutDoPreenchimento(entidadeId: bigint, formularioId: bigint | null, campos: CampoEntidade[], db: Banco = prisma) {
-  if (!formularioId) return (await db.formularios.count({ where: { Entidade_id: entidadeId } })) ? null : layoutPadrao(campos);
+export async function layoutPreenchimento(entidadeId: bigint, formularioId: bigint | null, lista_campo: CampoEntidade[], db: Banco = prisma) {
+  if (!formularioId) return (await db.formulario.count({ where: { Entidade_id: entidadeId } })) ? null : layoutPadrao(lista_campo);
 
-  const formulario = await db.formularios.findFirst({ where: { id: formularioId, Entidade_id: entidadeId }, select: selecaoFormulario });
+  const formulario = await db.formulario.findFirst({ where: { id: formularioId, Entidade_id: entidadeId }, select: selecaoFormulario });
 
-  return formulario ? montarLayout(formulario, campos) : null;
+  return formulario ? montarLayout(formulario, lista_campo) : null;
 }
 
 /**
  * Campo usado para identificar os registros de cada entidade nas listas de
  * relacionamento: o primeiro campo de texto; sem nenhum, o primeiro campo simples.
  */
-export async function chavesDeExibicao(entidadeIds: bigint[], db: Banco = prisma): Promise<Map<bigint, string>> {
-  if (!entidadeIds.length) return new Map();
+export async function chaveExibicao(lista_id_entidade: bigint[], db: Banco = prisma): Promise<Map<bigint, string>> {
+  if (!lista_id_entidade.length) return new Map();
 
-  const campos = await db.campos_entidade.findMany({
-    where: { Entidade_id: { in: entidadeIds }, tipo: { not: 'relacionamento' }, excluido_em: null },
+  const lista_campo = await db.campo_entidade.findMany({
+    where: { Entidade_id: { in: lista_id_entidade }, tipo: { not: 'relacionamento' }, excluido_em: null },
     orderBy: [{ ordem: 'asc' }, { id: 'asc' }],
     select: { Entidade_id: true, chave: true, tipo: true },
   });
-  const chaves = new Map<bigint, string>();
+  const chavePorEntidade = new Map<bigint, string>();
 
-  for (const campo of campos) if (campo.tipo === 'texto' && !chaves.has(campo.Entidade_id)) chaves.set(campo.Entidade_id, campo.chave);
-  for (const campo of campos) if (!chaves.has(campo.Entidade_id)) chaves.set(campo.Entidade_id, campo.chave);
+  for (const campo of lista_campo) if (campo.tipo === 'texto' && !chavePorEntidade.has(campo.Entidade_id)) chavePorEntidade.set(campo.Entidade_id, campo.chave);
+  for (const campo of lista_campo) if (!chavePorEntidade.has(campo.Entidade_id)) chavePorEntidade.set(campo.Entidade_id, campo.chave);
 
-  return chaves;
+  return chavePorEntidade;
 }
 
 /** Nome exibido de um registro: o valor do campo de exibição, ou "Registro #id". */
-export function rotuloDoRegistro(id: bigint, dados: string, chave: string | undefined) {
+export function rotuloRegistro(id: bigint, dados: string, chave: string | undefined) {
   const valor = chave ? lerDados(dados)[chave] : null;
 
   return valor === null || valor === undefined || valor === '' ? `Registro #${id}` : String(valor);

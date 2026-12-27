@@ -16,7 +16,7 @@ export type CampoPreenchimento = RegraCampo & {
 };
 
 /** Formulário pronto para preencher. `id` nulo = layout padrão (a entidade ainda não tem formulário). */
-export type LayoutPreenchimento = { id: string | null; nome: string; descricao: string; linhas: CampoPreenchimento[][] };
+export type LayoutPreenchimento = { id: string | null; nome: string; descricao: string; lista_linha: CampoPreenchimento[][] };
 
 /** Identifica o formulário na tela e no filtro de pendências. */
 export const chaveLayout = (layout: Pick<LayoutPreenchimento, 'id'>) => layout.id ?? 'padrao';
@@ -27,18 +27,18 @@ export type RelacionamentoTabela = { id: string; rotulo: string };
 
 export type RegistroTabela = {
   id: string;
-  /** Conteúdo de `registros.dados`, pela chave do campo. */
-  valores: Record<string, unknown>;
+  /** Conteúdo de `registro.dados`, pela chave do campo. */
+  valorPorChave: Record<string, unknown>;
   /** Registro relacionado de cada campo de relacionamento, pela chave do campo. */
-  relacionamentos: Record<string, RelacionamentoTabela>;
+  relacionamentoPorChave: Record<string, RelacionamentoTabela>;
   criadoEm: string;
   atualizadoEm: string;
   /** Última pessoa que cadastrou ou alterou o registro. */
   atualizadoPor: string;
   /** Dias (`AAAA-MM-DD`) em que foi cadastrado e alterado pela última vez. */
-  dias: string[];
+  lista_dia: string[];
   /** O que precisa de correção: formulário (`chaveLayout`) → chave do campo → problema. Só formulários com problemas. */
-  pendencias: Record<string, Record<string, string>>;
+  pendenciaPorLayout: Record<string, Record<string, string>>;
 };
 
 /** Lote carregado do banco (a tabela pagina dentro dele) e o tamanho do resultado inteiro. */
@@ -48,7 +48,7 @@ export type InfoLote = {
   /** Tamanho aproximado de todos os registros filtrados, em bytes. */
   bytes: number;
   lote: number;
-  totalLotes: number;
+  totalLote: number;
   tudo: boolean;
   /** Registros da entidade, sem filtros (para distinguir "vazia" de "nada encontrado"). */
   totalEntidade: number;

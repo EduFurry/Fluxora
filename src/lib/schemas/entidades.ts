@@ -1,11 +1,11 @@
 import { textoOpcional } from '@/lib/schemas/comum';
 import { z } from 'zod';
 
-export const TIPOS_CAMPO = ['texto', 'texto_longo', 'numero', 'moeda', 'percentual', 'data', 'data_hora', 'booleano', 'relacionamento'] as const;
+export const LISTA_TIPO_CAMPO = ['texto', 'texto_longo', 'numero', 'moeda', 'percentual', 'data', 'data_hora', 'booleano', 'relacionamento'] as const;
 
-export type TipoCampo = (typeof TIPOS_CAMPO)[number];
+export type TipoCampo = (typeof LISTA_TIPO_CAMPO)[number];
 
-export const ROTULOS_TIPO_CAMPO: Record<TipoCampo, string> = {
+export const ROTULO_TIPO_CAMPO: Record<TipoCampo, string> = {
   texto: 'Texto',
   texto_longo: 'Texto longo',
   numero: 'Número',
@@ -18,38 +18,38 @@ export const ROTULOS_TIPO_CAMPO: Record<TipoCampo, string> = {
 };
 
 /** Tipos guardados como número. Trocar um pelo outro não altera os valores, só a exibição (15 → R$ 15,00 → 15%). */
-export const TIPOS_NUMERICOS: TipoCampo[] = ['numero', 'moeda', 'percentual'];
+export const LISTA_TIPO_NUMERICO: TipoCampo[] = ['numero', 'moeda', 'percentual'];
 
-export const ehNumerico = (tipo: TipoCampo) => TIPOS_NUMERICOS.includes(tipo);
+export const ehNumerico = (tipo: TipoCampo) => LISTA_TIPO_NUMERICO.includes(tipo);
 
 export const ehData = (tipo: TipoCampo) => tipo === 'data' || tipo === 'data_hora';
 
 /**
  * Tipos que podem ser únicos ou indexados. Texto longo e Sim/Não não têm uso para isso, e
- * objetos já são vínculos indexados em `registros_relacionamentos`.
+ * objetos já são vínculos indexados em `registro_relacionamento`.
  */
 export const aceitaIndice = (tipo: TipoCampo) => tipo === 'texto' || ehNumerico(tipo) || ehData(tipo);
 
 /** O tipo pode mudar mesmo com valores cadastrados? Só quando o valor guardado continua o mesmo. */
-export const tiposCompativeis = (de: TipoCampo, para: TipoCampo) => de === para || (ehNumerico(de) && ehNumerico(para));
+export const tipoCompativel = (de: TipoCampo, para: TipoCampo) => de === para || (ehNumerico(de) && ehNumerico(para));
 
-export const MOEDAS = ['BRL', 'USD', 'EUR'] as const;
+export const LISTA_MOEDA = ['BRL', 'USD', 'EUR'] as const;
 
-export type Moeda = (typeof MOEDAS)[number];
+export type Moeda = (typeof LISTA_MOEDA)[number];
 
-export const ROTULOS_MOEDA: Record<Moeda, string> = { BRL: 'Real (R$)', USD: 'Dólar (US$)', EUR: 'Euro (€)' };
+export const ROTULO_MOEDA: Record<Moeda, string> = { BRL: 'Real (R$)', USD: 'Dólar (US$)', EUR: 'Euro (€)' };
 
-export const SIMBOLOS_MOEDA: Record<Moeda, string> = { BRL: 'R$', USD: 'US$', EUR: '€' };
+export const SIMBOLO_MOEDA: Record<Moeda, string> = { BRL: 'R$', USD: 'US$', EUR: '€' };
 
-export const MAXIMO_CASAS = 6;
+export const MAXIMO_CASA_DECIMAL = 6;
 
 const formatoSchema = z.object({
   /** Casas decimais exibidas; `null` = automático. O valor guardado nunca é arredondado. */
-  casas: z.number().int().min(0).max(MAXIMO_CASAS).nullable().default(null),
-  moeda: z.enum(MOEDAS, 'Moeda inválida.').default('BRL'),
+  casas: z.number().int().min(0).max(MAXIMO_CASA_DECIMAL).nullable().default(null),
+  moeda: z.enum(LISTA_MOEDA, 'Moeda inválida.').default('BRL'),
 });
 
-/** Como o valor é exibido. Fica em `campos_entidade.configuracao` e vale para tabela, formulários e exportação. */
+/** Como o valor é exibido. Fica em `campo_entidade.configuracao` e vale para tabela, formulários e exportação. */
 export type FormatoCampo = z.infer<typeof formatoSchema>;
 
 export const FORMATO_PADRAO: FormatoCampo = { casas: null, moeda: 'BRL' };
@@ -82,7 +82,7 @@ const campoSchema = z
     /** ID do campo já existente (só na edição); ausente = campo novo. */
     id: z.string().nullish(),
     nome: z.string('Informe o nome do campo.').trim().min(1, 'Todos os campos precisam de um nome.').max(150, 'Nome de campo muito longo (máx. 150).'),
-    tipo: z.enum(TIPOS_CAMPO, 'Tipo de campo inválido.'),
+    tipo: z.enum(LISTA_TIPO_CAMPO, 'Tipo de campo inválido.'),
     obrigatorio: z.boolean(),
     /** O valor não se repete entre os registros. Ignorado nos tipos sem índice (ver {@link aceitaIndice}). */
     unico: z.boolean().default(false),
@@ -97,34 +97,35 @@ const campoSchema = z
   });
 
 /** Nomes repetidos entre os campos visíveis. Campos ocultos não contam: um novo campo com o mesmo nome ganha outra identidade. */
-function nomesUnicos(entidade: { campos: { nome: string }[] }, ctx: z.RefinementCtx) {
-  const nomes = new Set<string>();
+function validarNomeUnico(entidade: { lista_campo: { nome: string }[] }, ctx: z.RefinementCtx) {
+  const lista_nome = new Set<string>();
 
-  entidade.campos.forEach((campo, indice) => {
+  entidade.lista_campo.forEach((campo, indice) => {
     const nome = normalizarNome(campo.nome);
 
-    if (nomes.has(nome)) ctx.addIssue({ code: 'custom', message: `Há mais de um campo com o nome "${campo.nome}".`, path: ['campos', indice, 'nome'] });
-    nomes.add(nome);
+    if (lista_nome.has(nome))
+      ctx.addIssue({ code: 'custom', message: `Há mais de um campo com o nome "${campo.nome}".`, path: ['lista_campo', indice, 'nome'] });
+    lista_nome.add(nome);
   });
 }
 
 const nomeEntidade = z.string('Informe o nome da entidade.').trim().min(1, 'Informe o nome da entidade.').max(150, 'Nome muito longo (máx. 150 caracteres).');
 const descricaoEntidade = textoOpcional(2000, 'Descrição muito longa (máx. 2000 caracteres).');
-const listaDeCampos = z.array(campoSchema).min(1, 'A entidade precisa de pelo menos um campo.').max(100, 'Máximo de 100 campos.');
+const listaCampoSchema = z.array(campoSchema).min(1, 'A entidade precisa de pelo menos um campo.').max(100, 'Máximo de 100 campos.');
 
 export const novaEntidadeSchema = z
-  .object({ Espaco_trabalho_id: z.string('Área inválida.'), nome: nomeEntidade, descricao: descricaoEntidade, campos: listaDeCampos })
-  .superRefine(nomesUnicos);
+  .object({ Espaco_trabalho_id: z.string('Área inválida.'), nome: nomeEntidade, descricao: descricaoEntidade, lista_campo: listaCampoSchema })
+  .superRefine(validarNomeUnico);
 
 export type NovaEntidadeInput = z.input<typeof novaEntidadeSchema>;
 
 /**
- * Edição: `campos` são os campos que continuam visíveis (existentes com `id`, novos sem);
- * `excluir` são os IDs dos campos existentes que serão ocultados. Todo campo visível precisa
+ * Edição: `lista_campo` são os campos que continuam visíveis (existentes com `id`, novos sem);
+ * `lista_excluir` são os IDs dos campos existentes que serão ocultados. Todo campo visível precisa
  * aparecer em uma das duas listas — assim uma tela desatualizada não oculta nada sem querer.
  */
 export const edicaoEntidadeSchema = z
-  .object({ nome: nomeEntidade, descricao: descricaoEntidade, campos: listaDeCampos, excluir: z.array(z.string()).max(100) })
-  .superRefine(nomesUnicos);
+  .object({ nome: nomeEntidade, descricao: descricaoEntidade, lista_campo: listaCampoSchema, lista_excluir: z.array(z.string()).max(100) })
+  .superRefine(validarNomeUnico);
 
 export type EdicaoEntidadeInput = z.input<typeof edicaoEntidadeSchema>;

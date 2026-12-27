@@ -2,8 +2,8 @@ import { AreaCabecalho } from '@/components/areas/area-cabecalho';
 import { PageHeader } from '@/components/page-header';
 import { buttonVariants } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { papelNaArea } from '@/lib/acesso';
-import { requireSession } from '@/lib/dal';
+import { papelArea } from '@/lib/acesso';
+import { exigirSessao } from '@/lib/dal';
 import { formatarData } from '@/lib/helpers';
 import { prisma } from '@/lib/prisma';
 import { parseId } from '@/lib/schemas/comum';
@@ -12,19 +12,19 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 
 export default async function Page({ params }: { params: Promise<{ id: string }> }) {
-  const usuario = await requireSession();
+  const usuario = await exigirSessao();
   const areaId = parseId((await params).id);
 
   if (!areaId) notFound();
 
-  const papel = await papelNaArea(areaId, usuario.id);
+  const papel = await papelArea(areaId, usuario.id);
 
   if (!papel) notFound();
 
-  const [area, formularios] = await Promise.all([
-    prisma.espacos_trabalho.findUniqueOrThrow({ where: { id: areaId }, select: { nome: true, descricao: true, _count: { select: { entidades: true } } } }),
-    prisma.formularios.findMany({
-      where: { entidades: { Espaco_trabalho_id: areaId } },
+  const [area, lista_formulario] = await Promise.all([
+    prisma.espaco_trabalho.findUniqueOrThrow({ where: { id: areaId }, select: { nome: true, descricao: true, _count: { select: { lista_entidade: true } } } }),
+    prisma.formulario.findMany({
+      where: { entidade: { Espaco_trabalho_id: areaId } },
       orderBy: { nome: 'asc' },
       select: {
         id: true,
@@ -32,14 +32,14 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
         descricao: true,
         criado_em: true,
         Entidade_id: true,
-        entidades: { select: { nome: true } },
-        _count: { select: { campos_formulario: true } },
+        entidade: { select: { nome: true } },
+        _count: { select: { lista_campo: true } },
       },
     }),
   ]);
 
   const dono = papel === 'dono';
-  const temEntidades = area._count.entidades > 0;
+  const temEntidade = area._count.lista_entidade > 0;
   const novoHref = `/dashboard/areas/${areaId}/formularios/novo`;
 
   return (
@@ -54,7 +54,7 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
       <div className="flex flex-1 flex-col gap-6 p-4 pt-0 md:px-8">
         <AreaCabecalho areaId={areaId} nome={area.nome} descricao={area.descricao} papel={papel} abaAtiva="formularios" />
 
-        {formularios.length === 0 ? (
+        {lista_formulario.length === 0 ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-xl border border-dashed p-10 text-center">
             <ClipboardListIcon className="text-muted-foreground size-10" />
             <div className="space-y-1">
@@ -62,13 +62,13 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
               <p className="text-muted-foreground max-w-sm text-sm">
                 {!dono
                   ? 'O dono da área ainda não criou formulários.'
-                  : temEntidades
+                  : temEntidade
                     ? 'Formulários definem como os registros de uma entidade são preenchidos: ordem, largura e regras de cada campo.'
                     : 'Crie uma entidade primeiro: o formulário é montado com os campos dela.'}
               </p>
             </div>
             {dono &&
-              (temEntidades ? (
+              (temEntidade ? (
                 <Link href={novoHref} className={buttonVariants()}>
                   <PlusIcon />
                   Novo formulário
@@ -100,7 +100,7 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {formularios.map((formulario) => (
+                  {lista_formulario.map((formulario) => (
                     <TableRow key={formulario.id}>
                       <TableCell className="max-w-xs">
                         <Link
@@ -111,8 +111,8 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
                         </Link>
                         {formulario.descricao && <p className="text-muted-foreground truncate text-xs">{formulario.descricao}</p>}
                       </TableCell>
-                      <TableCell>{formulario.entidades.nome}</TableCell>
-                      <TableCell className="text-right tabular-nums">{formulario._count.campos_formulario}</TableCell>
+                      <TableCell>{formulario.entidade.nome}</TableCell>
+                      <TableCell className="text-right tabular-nums">{formulario._count.lista_campo}</TableCell>
                       <TableCell className="text-muted-foreground hidden sm:table-cell">{formatarData(formulario.criado_em)}</TableCell>
                       {dono && (
                         <TableCell>

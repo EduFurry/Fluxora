@@ -1,12 +1,12 @@
 import { Input } from '@/components/ui/input';
-import { type FormatoCampo, SIMBOLOS_MOEDA, type TipoCampo } from '@/lib/schemas/entidades';
+import { type FormatoCampo, SIMBOLO_MOEDA, type TipoCampo } from '@/lib/schemas/entidades';
 import { cn } from '@/lib/utils_shadcn';
 
 type Props = React.ComponentProps<typeof Input> & { tipo: TipoCampo; formato: FormatoCampo };
 
 /** Input de número, moeda (símbolo à esquerda) ou percentual (% à direita). O que se digita é só o número. */
 export function EntradaNumero({ tipo, formato, className, placeholder, ...props }: Props) {
-  const simbolo = tipo === 'moeda' ? SIMBOLOS_MOEDA[formato.moeda] : tipo === 'percentual' ? '%' : null;
+  const simbolo = tipo === 'moeda' ? SIMBOLO_MOEDA[formato.moeda] : tipo === 'percentual' ? '%' : null;
   const entrada = (
     <Input
       {...props}

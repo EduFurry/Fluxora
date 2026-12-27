@@ -1,7 +1,7 @@
 'use client';
 
-import { excluirRegistros } from '@/app/actions/registros';
-import { formatarCelula, valorDaCelula, valorParaResumo } from '@/components/registros/celulas';
+import { excluirListaRegistro } from '@/app/actions/registros';
+import { formatarCelula, valorCelula, valorResumo } from '@/components/registros/celulas';
 import { Escolha } from '@/components/registros/escolha';
 import { ExportarRegistros } from '@/components/registros/exportar-registros';
 import { IconeProblemas } from '@/components/registros/icone-problemas';
@@ -21,11 +21,11 @@ import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { usePreferencia } from '@/hooks/use-preferencia';
 import { hoje } from '@/lib/datas';
-import { FUNCOES_RESUMO, resumir, resumoPadrao, RESUMOS_POR_TIPO, ROTULOS_RESUMO, type FuncaoResumo } from '@/lib/resumo';
+import { LISTA_FUNCAO_RESUMO, resumir, RESUMO_POR_TIPO, resumoPadrao, ROTULO_RESUMO, type FuncaoResumo } from '@/lib/resumo';
 import { ehNumerico } from '@/lib/schemas/entidades';
-import type { Filtros } from '@/lib/schemas/filtros';
-import { estiloDaCelula, type RegraFormatacao } from '@/lib/schemas/formatacao';
-import { MAXIMO_IDS_SELECAO, type Selecao } from '@/lib/schemas/selecao';
+import type { Filtro } from '@/lib/schemas/filtros';
+import { estiloCelula, type RegraFormatacao } from '@/lib/schemas/formatacao';
+import { MAXIMO_ID_SELECAO, type Selecao } from '@/lib/schemas/selecao';
 import { cn } from '@/lib/utils_shadcn';
 import {
   ChevronDownIcon,
@@ -42,26 +42,26 @@ import { useMemo, useState, useTransition } from 'react';
 import { toast } from 'sonner';
 
 /** Linhas por página quando a pessoa ainda não escolheu. */
-export const LINHAS_POR_PAGINA_PADRAO = 100;
+export const LINHA_POR_PAGINA_PADRAO = 100;
 
-const ehLinhasPorPagina = (valor: unknown): valor is number => Number.isInteger(valor) && (valor as number) >= 1;
+const ehLinhaPorPagina = (valor: unknown): valor is number => Number.isInteger(valor) && (valor as number) >= 1;
 
-const ehResumos = (valor: unknown): valor is Record<string, FuncaoResumo> =>
-  !!valor && typeof valor === 'object' && Object.values(valor).every((item) => (FUNCOES_RESUMO as readonly unknown[]).includes(item));
+const ehResumo = (valor: unknown): valor is Record<string, FuncaoResumo> =>
+  !!valor && typeof valor === 'object' && Object.values(valor).every((item) => (LISTA_FUNCAO_RESUMO as readonly unknown[]).includes(item));
 
 type Props = {
   entidadeId: string;
-  colunas: ColunaTabela[];
+  lista_coluna: ColunaTabela[];
   /** O lote inteiro carregado do banco; a tabela pagina dentro dele. */
-  registros: RegistroTabela[];
-  regras: RegraFormatacao[];
+  lista_registro: RegistroTabela[];
+  lista_regra: RegraFormatacao[];
   /** Formulário em uso (`chaveLayout`): a tabela aponta o que está em desacordo com ele. */
   formulario: string | null;
   selecionado: string | null;
   aoSelecionar?: (registro: RegistroTabela) => void;
   carregando: boolean;
   /** Filtros aplicados e quantos registros os atendem no banco (para "selecionar todos do banco"). */
-  filtros: Filtros;
+  filtro: Filtro;
   totalFiltrado: number;
   podeExcluir: boolean;
   /** Depois de uma exclusão em massa (ex.: sair do modo de edição). */
@@ -69,9 +69,9 @@ type Props = {
 };
 
 /** Marcados um a um (IDs), ou todos os que atendem aos filtros no banco, carregados ou não. */
-type Marcacao = { tipo: 'banco' } | { tipo: 'ids'; ids: Set<string> };
+type Marcacao = { tipo: 'banco' } | { tipo: 'ids'; lista_id: Set<string> };
 
-const NENHUM: Marcacao = { tipo: 'ids', ids: new Set() };
+const NENHUM: Marcacao = { tipo: 'ids', lista_id: new Set() };
 
 /**
  * Tabela de registros paginada no navegador. No rodapé, resumos por coluna (soma, média...):
@@ -79,90 +79,90 @@ const NENHUM: Marcacao = { tipo: 'ids', ids: new Set() };
  */
 export function TabelaRegistros({
   entidadeId,
-  colunas,
-  registros,
-  regras,
+  lista_coluna,
+  lista_registro,
+  lista_regra,
   formulario,
   selecionado,
   aoSelecionar,
   carregando,
-  filtros,
+  filtro,
   totalFiltrado,
   podeExcluir,
   aoExcluirEmMassa,
 }: Props) {
-  const [linhasPorPagina, setLinhasPorPagina] = usePreferencia('fluxora:linhas-por-pagina', LINHAS_POR_PAGINA_PADRAO, ehLinhasPorPagina);
-  const [resumos, setResumos] = usePreferencia<Record<string, FuncaoResumo>>(`fluxora:resumos:${entidadeId}`, {}, ehResumos);
+  const [linhaPorPagina, setLinhaPorPagina] = usePreferencia('fluxora:linhas-por-pagina', LINHA_POR_PAGINA_PADRAO, ehLinhaPorPagina);
+  const [resumoPorColuna, setResumoPorColuna] = usePreferencia<Record<string, FuncaoResumo>>(`fluxora:resumos:${entidadeId}`, {}, ehResumo);
   const [paginaEscolhida, setPagina] = useState(1);
 
-  const totalPaginas = Math.max(1, Math.ceil(registros.length / linhasPorPagina));
-  const pagina = Math.min(paginaEscolhida, totalPaginas);
-  const inicio = (pagina - 1) * linhasPorPagina;
-  const daPagina = registros.slice(inicio, inicio + linhasPorPagina);
+  const totalPagina = Math.max(1, Math.ceil(lista_registro.length / linhaPorPagina));
+  const pagina = Math.min(paginaEscolhida, totalPagina);
+  const inicio = (pagina - 1) * linhaPorPagina;
+  const lista_registro_pagina = lista_registro.slice(inicio, inicio + linhaPorPagina);
   const hojeTexto = useMemo(() => hoje(), []);
-  const regrasPorChave = useMemo(() => Map.groupBy(regras, (regra) => regra.chave), [regras]);
-  const funcaoDe = (coluna: ColunaTabela) => resumos[coluna.chave] ?? resumoPadrao(coluna.tipo);
+  const regraPorChave = useMemo(() => Map.groupBy(lista_regra, (regra) => regra.chave), [lista_regra]);
+  const funcaoColuna = (coluna: ColunaTabela) => resumoPorColuna[coluna.chave] ?? resumoPadrao(coluna.tipo);
 
   // ------------------------------------------------------------ seleção em massa
   const [marcacao, setMarcacao] = useState<Marcacao>(NENHUM);
   /** Seleção congelada no clique em "Exportar" (o diálogo aberto não muda com a tabela). */
   const [exportacao, setExportacao] = useState<{ selecao: Selecao; quantidade: number } | null>(null);
   const [excluindo, startExclusao] = useTransition();
-  const carregados = useMemo(() => new Set(registros.map((registro) => registro.id)), [registros]);
+  const lista_id_carregado = useMemo(() => new Set(lista_registro.map((registro) => registro.id)), [lista_registro]);
   // Depois de excluir ou atualizar, IDs que não estão mais na tabela deixam de contar.
-  const idsMarcados = marcacao.tipo === 'banco' ? [] : [...marcacao.ids].filter((id) => carregados.has(id));
-  const quantidade = marcacao.tipo === 'banco' ? totalFiltrado : idsMarcados.length;
-  const marcado = (id: string) => marcacao.tipo === 'banco' || marcacao.ids.has(id);
-  const todosDaPagina = daPagina.length > 0 && daPagina.every((registro) => marcado(registro.id));
-  const algumDaPagina = daPagina.some((registro) => marcado(registro.id));
-  const todosCarregados = marcacao.tipo === 'banco' || idsMarcados.length === registros.length;
+  const lista_id_marcado = marcacao.tipo === 'banco' ? [] : [...marcacao.lista_id].filter((id) => lista_id_carregado.has(id));
+  const quantidade = marcacao.tipo === 'banco' ? totalFiltrado : lista_id_marcado.length;
+  const marcado = (id: string) => marcacao.tipo === 'banco' || marcacao.lista_id.has(id);
+  const paginaMarcada = lista_registro_pagina.length > 0 && lista_registro_pagina.every((registro) => marcado(registro.id));
+  const algumMarcado = lista_registro_pagina.some((registro) => marcado(registro.id));
+  const loteMarcado = marcacao.tipo === 'banco' || lista_id_marcado.length === lista_registro.length;
 
   /** Sai do modo "todos do banco" mantendo marcados os carregados. */
-  const idsAtuais = () => new Set(marcacao.tipo === 'banco' ? carregados : idsMarcados);
+  const listarIdMarcado = () => new Set(marcacao.tipo === 'banco' ? lista_id_carregado : lista_id_marcado);
 
   function alternar(id: string) {
-    const ids = idsAtuais();
+    const lista_id = listarIdMarcado();
 
-    if (ids.has(id)) ids.delete(id);
-    else ids.add(id);
+    if (lista_id.has(id)) lista_id.delete(id);
+    else lista_id.add(id);
 
-    setMarcacao({ tipo: 'ids', ids });
+    setMarcacao({ tipo: 'ids', lista_id });
   }
 
-  function marcarLinhas(linhas: RegistroTabela[], marcar: boolean) {
-    const ids = idsAtuais();
+  function marcarLinha(lista_linha: RegistroTabela[], marcar: boolean) {
+    const lista_id = listarIdMarcado();
 
-    for (const registro of linhas)
-      if (marcar) ids.add(registro.id);
-      else ids.delete(registro.id);
+    for (const registro of lista_linha)
+      if (marcar) lista_id.add(registro.id);
+      else lista_id.delete(registro.id);
 
-    setMarcacao({ tipo: 'ids', ids });
+    setMarcacao({ tipo: 'ids', lista_id });
   }
 
   /** O que vai para o servidor: tudo o que atende aos filtros vai como filtros (não como milhares de IDs). */
-  function selecaoParaEnvio(): Selecao | null {
-    if (marcacao.tipo === 'banco' || idsMarcados.length === totalFiltrado) return { filtros, esperado: totalFiltrado };
-    if (idsMarcados.length > MAXIMO_IDS_SELECAO) {
-      toast.error(`Seleção grande demais (máx. ${MAXIMO_IDS_SELECAO.toLocaleString('pt-BR')}). Use "Todos no banco que atendem aos filtros".`);
+  function montarSelecao(): Selecao | null {
+    if (marcacao.tipo === 'banco' || lista_id_marcado.length === totalFiltrado) return { filtro, esperado: totalFiltrado };
+    if (lista_id_marcado.length > MAXIMO_ID_SELECAO) {
+      toast.error(`Seleção grande demais (máx. ${MAXIMO_ID_SELECAO.toLocaleString('pt-BR')}). Use "Todos no banco que atendem aos filtros".`);
       return null;
     }
 
-    return { ids: idsMarcados };
+    return { lista_id: lista_id_marcado };
   }
 
-  function excluirMarcados() {
-    const selecao = selecaoParaEnvio();
+  function excluirMarcado() {
+    const selecao = montarSelecao();
     const texto = `${quantidade.toLocaleString('pt-BR')} ${quantidade === 1 ? 'registro' : 'registros'}`;
 
     if (!selecao || !window.confirm(`Excluir ${texto}? Esta ação não pode ser desfeita.`)) return;
 
     startExclusao(async () => {
-      const resultado = await excluirRegistros(entidadeId, selecao);
+      const resultado = await excluirListaRegistro(entidadeId, selecao);
 
       if ('erro' in resultado) return void toast.error(resultado.erro);
 
-      if (resultado.excluidos)
-        toast.success(`${resultado.excluidos.toLocaleString('pt-BR')} ${resultado.excluidos === 1 ? 'registro excluído' : 'registros excluídos'}.`);
+      if (resultado.totalExcluido)
+        toast.success(`${resultado.totalExcluido.toLocaleString('pt-BR')} ${resultado.totalExcluido === 1 ? 'registro excluído' : 'registros excluídos'}.`);
       if (resultado.aviso) toast.warning(resultado.aviso, { duration: 10_000 });
 
       setMarcacao(NENHUM);
@@ -171,52 +171,52 @@ export function TabelaRegistros({
   }
 
   // O resumo do lote inteiro só muda com os dados ou as escolhas (pode ter centenas de milhares de linhas).
-  const resumoDoLote = useMemo(
+  const resumoLote = useMemo(
     () =>
       new Map(
-        colunas.map((coluna) => [
+        lista_coluna.map((coluna) => [
           coluna.chave,
           resumir(
-            resumos[coluna.chave] ?? resumoPadrao(coluna.tipo),
+            resumoPorColuna[coluna.chave] ?? resumoPadrao(coluna.tipo),
             coluna.tipo,
-            registros.map((registro) => valorParaResumo(coluna, registro)),
+            lista_registro.map((registro) => valorResumo(coluna, registro)),
             coluna.formato
           ),
         ])
       ),
-    [colunas, registros, resumos]
+    [lista_coluna, lista_registro, resumoPorColuna]
   );
 
-  const temResumo = colunas.some((coluna) => funcaoDe(coluna) !== 'nenhum');
+  const temResumo = lista_coluna.some((coluna) => funcaoColuna(coluna) !== 'nenhum');
 
-  function linhaDeResumo(rotulo: string, linhas: RegistroTabela[] | null, comEscolha: boolean) {
+  function linhaResumo(rotulo: string, lista_linha: RegistroTabela[] | null, comEscolha: boolean) {
     return (
       <TableRow className="hover:bg-transparent">
         <TableCell className="text-muted-foreground text-xs font-medium">{rotulo}</TableCell>
-        {colunas.map((coluna) => {
-          const funcao = funcaoDe(coluna);
-          const valor = linhas
+        {lista_coluna.map((coluna) => {
+          const funcao = funcaoColuna(coluna);
+          const valor = lista_linha
             ? resumir(
                 funcao,
                 coluna.tipo,
-                linhas.map((registro) => valorParaResumo(coluna, registro)),
+                lista_linha.map((registro) => valorResumo(coluna, registro)),
                 coluna.formato
               )
-            : resumoDoLote.get(coluna.chave);
+            : resumoLote.get(coluna.chave);
 
           return (
             <TableCell key={coluna.chave} className={cn('align-top', ehNumerico(coluna.tipo) && 'text-right')}>
               <div className={cn('flex items-center gap-1.5', ehNumerico(coluna.tipo) && 'justify-end')}>
                 {comEscolha ? (
                   <Escolha
-                    itens={RESUMOS_POR_TIPO[coluna.tipo].map((item) => ({ valor: item, rotulo: ROTULOS_RESUMO[item] }))}
+                    lista_item={RESUMO_POR_TIPO[coluna.tipo].map((item) => ({ valor: item, rotulo: ROTULO_RESUMO[item] }))}
                     valor={funcao}
-                    aoEscolher={(nova) => setResumos({ ...resumos, [coluna.chave]: nova })}
+                    aoEscolher={(nova) => setResumoPorColuna({ ...resumoPorColuna, [coluna.chave]: nova })}
                     rotulo={`Resumo da coluna ${coluna.nome}`}
                     className="text-muted-foreground h-6 border-transparent px-1.5 text-xs shadow-none"
                   />
                 ) : (
-                  funcao !== 'nenhum' && <span className="text-muted-foreground text-xs">{ROTULOS_RESUMO[funcao]}</span>
+                  funcao !== 'nenhum' && <span className="text-muted-foreground text-xs">{ROTULO_RESUMO[funcao]}</span>
                 )}
                 {valor !== null && <span className="font-semibold tabular-nums">{valor}</span>}
               </div>
@@ -243,7 +243,7 @@ export function TabelaRegistros({
               ? `Todos os ${quantidade.toLocaleString('pt-BR')} registros que atendem aos filtros`
               : `${quantidade.toLocaleString('pt-BR')} ${quantidade === 1 ? 'registro selecionado' : 'registros selecionados'}`}
           </span>
-          {marcacao.tipo !== 'banco' && todosCarregados && totalFiltrado > registros.length && (
+          {marcacao.tipo !== 'banco' && loteMarcado && totalFiltrado > lista_registro.length && (
             <Button variant="link" size="sm" className="h-auto px-0" onClick={() => setMarcacao({ tipo: 'banco' })}>
               Selecionar todos os {totalFiltrado.toLocaleString('pt-BR')} que atendem aos filtros
             </Button>
@@ -253,7 +253,7 @@ export function TabelaRegistros({
               size="sm"
               variant="outline"
               onClick={() => {
-                const selecao = selecaoParaEnvio();
+                const selecao = montarSelecao();
 
                 if (selecao) setExportacao({ selecao, quantidade });
               }}
@@ -262,7 +262,7 @@ export function TabelaRegistros({
               Exportar
             </Button>
             {podeExcluir && (
-              <Button size="sm" variant="outline" className="text-destructive" onClick={excluirMarcados} disabled={excluindo}>
+              <Button size="sm" variant="outline" className="text-destructive" onClick={excluirMarcado} disabled={excluindo}>
                 {excluindo ? <LoaderCircle className="animate-spin" /> : <Trash2Icon />}
                 Excluir
               </Button>
@@ -285,7 +285,7 @@ export function TabelaRegistros({
           aberto
           aoFechar={() => setExportacao(null)}
           entidadeId={entidadeId}
-          colunas={colunas}
+          lista_coluna={lista_coluna}
           selecao={exportacao.selecao}
           quantidade={exportacao.quantidade}
         />
@@ -298,9 +298,9 @@ export function TabelaRegistros({
               <TableHead className="w-24">
                 <div className="flex items-center gap-0.5">
                   <Checkbox
-                    checked={todosDaPagina}
-                    indeterminate={!todosDaPagina && algumDaPagina}
-                    onCheckedChange={() => marcarLinhas(daPagina, !todosDaPagina)}
+                    checked={paginaMarcada}
+                    indeterminate={!paginaMarcada && algumMarcado}
+                    onCheckedChange={() => marcarLinha(lista_registro_pagina, !paginaMarcada)}
                     aria-label="Selecionar as linhas desta página"
                   />
                   <DropdownMenu>
@@ -310,13 +310,13 @@ export function TabelaRegistros({
                     <DropdownMenuContent className="w-auto min-w-72">
                       <DropdownMenuGroup>
                         <DropdownMenuLabel>Selecionar</DropdownMenuLabel>
-                        <DropdownMenuItem onClick={() => marcarLinhas(daPagina, true)}>
-                          Esta página ({daPagina.length.toLocaleString('pt-BR')})
+                        <DropdownMenuItem onClick={() => marcarLinha(lista_registro_pagina, true)}>
+                          Esta página ({lista_registro_pagina.length.toLocaleString('pt-BR')})
                         </DropdownMenuItem>
-                        <DropdownMenuItem onClick={() => setMarcacao({ tipo: 'ids', ids: new Set(carregados) })}>
-                          Todos os carregados ({registros.length.toLocaleString('pt-BR')})
+                        <DropdownMenuItem onClick={() => setMarcacao({ tipo: 'ids', lista_id: new Set(lista_id_carregado) })}>
+                          Todos os carregados ({lista_registro.length.toLocaleString('pt-BR')})
                         </DropdownMenuItem>
-                        {totalFiltrado > registros.length && (
+                        {totalFiltrado > lista_registro.length && (
                           <DropdownMenuItem onClick={() => setMarcacao({ tipo: 'banco' })}>
                             Todos no banco que atendem aos filtros ({totalFiltrado.toLocaleString('pt-BR')})
                           </DropdownMenuItem>
@@ -331,7 +331,7 @@ export function TabelaRegistros({
                   <span className="text-muted-foreground ml-auto text-xs">#</span>
                 </div>
               </TableHead>
-              {colunas.map((coluna) => (
+              {lista_coluna.map((coluna) => (
                 <TableHead key={coluna.chave} className={cn(ehNumerico(coluna.tipo) && 'text-right')}>
                   {coluna.nome}
                 </TableHead>
@@ -342,9 +342,9 @@ export function TabelaRegistros({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {daPagina.map((registro, indice) => {
+            {lista_registro_pagina.map((registro, indice) => {
               const ativo = registro.id === selecionado;
-              const problemas = Object.values((formulario && registro.pendencias[formulario]) || {});
+              const lista_problema = Object.values((formulario && registro.pendenciaPorLayout[formulario]) || {});
 
               return (
                 <TableRow
@@ -377,14 +377,18 @@ export function TabelaRegistros({
                       </label>
                       {/* Espaço sempre reservado, para os números das linhas ficarem alinhados. */}
                       <span className="flex w-3.5 shrink-0">
-                        {problemas.length > 0 && (
-                          <IconeProblemas titulo="Precisa de alteração" problemas={problemas} aoClicar={aoSelecionar && (() => aoSelecionar(registro))} />
+                        {lista_problema.length > 0 && (
+                          <IconeProblemas
+                            titulo="Precisa de alteração"
+                            lista_problema={lista_problema}
+                            aoClicar={aoSelecionar && (() => aoSelecionar(registro))}
+                          />
                         )}
                       </span>
                     </div>
                   </TableCell>
-                  {colunas.map((coluna) => {
-                    const valor = valorDaCelula(coluna, registro);
+                  {lista_coluna.map((coluna) => {
+                    const valor = valorCelula(coluna, registro);
 
                     return (
                       <TableCell
@@ -392,7 +396,7 @@ export function TabelaRegistros({
                         className={cn(
                           'max-w-64 truncate',
                           ehNumerico(coluna.tipo) && 'text-right tabular-nums',
-                          estiloDaCelula(regrasPorChave.get(coluna.chave), coluna.tipo, valor, hojeTexto)
+                          estiloCelula(regraPorChave.get(coluna.chave), coluna.tipo, valor, hojeTexto)
                         )}>
                         {formatarCelula(coluna.tipo === 'relacionamento' ? 'texto' : coluna.tipo, valor, coluna.formato)}
                       </TableCell>
@@ -406,13 +410,13 @@ export function TabelaRegistros({
             })}
           </TableBody>
           <TableFooter className="bg-muted/30">
-            {totalPaginas > 1 ? (
+            {totalPagina > 1 ? (
               <>
-                {linhaDeResumo('Página', daPagina, true)}
-                {linhaDeResumo('Total', null, false)}
+                {linhaResumo('Página', lista_registro_pagina, true)}
+                {linhaResumo('Total', null, false)}
               </>
             ) : (
-              linhaDeResumo('Total', null, true)
+              linhaResumo('Total', null, true)
             )}
           </TableFooter>
         </Table>
@@ -420,20 +424,20 @@ export function TabelaRegistros({
 
       <nav className="text-muted-foreground flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-sm" aria-label="Paginação">
         <span className="tabular-nums">
-          {registros.length > 0 && `${(inicio + 1).toLocaleString('pt-BR')}–${(inicio + daPagina.length).toLocaleString('pt-BR')} de `}
-          {registros.length.toLocaleString('pt-BR')} {registros.length === 1 ? 'registro' : 'registros'}
+          {lista_registro.length > 0 && `${(inicio + 1).toLocaleString('pt-BR')}–${(inicio + lista_registro_pagina.length).toLocaleString('pt-BR')} de `}
+          {lista_registro.length.toLocaleString('pt-BR')} {lista_registro.length === 1 ? 'registro' : 'registros'}
           {!temResumo && ' · escolha um resumo no rodapé da coluna'}
         </span>
 
         <div className="flex flex-wrap items-center gap-3">
           <LinhasPorPagina
-            valor={linhasPorPagina}
-            aoAlterar={(linhas) => {
-              setLinhasPorPagina(linhas);
+            valor={linhaPorPagina}
+            aoAlterar={(itemPorLinha) => {
+              setLinhaPorPagina(itemPorLinha);
               setPagina(1);
             }}
           />
-          {totalPaginas > 1 && (
+          {totalPagina > 1 && (
             <div className="flex items-center gap-1">
               <Button variant="outline" size="icon-sm" onClick={() => setPagina(1)} disabled={pagina <= 1} aria-label="Primeira página">
                 <ChevronsLeftIcon />
@@ -442,12 +446,12 @@ export function TabelaRegistros({
                 <ChevronLeftIcon />
               </Button>
               <span className="px-1 tabular-nums">
-                {pagina.toLocaleString('pt-BR')} / {totalPaginas.toLocaleString('pt-BR')}
+                {pagina.toLocaleString('pt-BR')} / {totalPagina.toLocaleString('pt-BR')}
               </span>
-              <Button variant="outline" size="icon-sm" onClick={() => setPagina(pagina + 1)} disabled={pagina >= totalPaginas} aria-label="Próxima página">
+              <Button variant="outline" size="icon-sm" onClick={() => setPagina(pagina + 1)} disabled={pagina >= totalPagina} aria-label="Próxima página">
                 <ChevronRightIcon />
               </Button>
-              <Button variant="outline" size="icon-sm" onClick={() => setPagina(totalPaginas)} disabled={pagina >= totalPaginas} aria-label="Última página">
+              <Button variant="outline" size="icon-sm" onClick={() => setPagina(totalPagina)} disabled={pagina >= totalPagina} aria-label="Última página">
                 <ChevronsRightIcon />
               </Button>
             </div>
@@ -459,13 +463,13 @@ export function TabelaRegistros({
 }
 
 /** Quantidade livre de linhas por página: vale ao sair do campo ou com Enter. */
-function LinhasPorPagina({ valor, aoAlterar }: { valor: number; aoAlterar: (linhas: number) => void }) {
+function LinhasPorPagina({ valor, aoAlterar }: { valor: number; aoAlterar: (itemPorLinha: number) => void }) {
   const [texto, setTexto] = useState<string | null>(null);
 
   function confirmar() {
-    const linhas = Number.parseInt(texto ?? '', 10);
+    const itemPorLinha = Number.parseInt(texto ?? '', 10);
 
-    if (Number.isInteger(linhas) && linhas >= 1 && linhas !== valor) aoAlterar(linhas);
+    if (Number.isInteger(itemPorLinha) && itemPorLinha >= 1 && itemPorLinha !== valor) aoAlterar(itemPorLinha);
     setTexto(null);
   }
 

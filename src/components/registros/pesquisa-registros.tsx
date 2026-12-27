@@ -1,6 +1,6 @@
 'use client';
 
-import { type LinhaPesquisa, pesquisarRegistros, type ResultadoPesquisa } from '@/app/actions/pesquisa';
+import { type LinhaPesquisa, pesquisarRegistro, type ResultadoPesquisa } from '@/app/actions/pesquisa';
 import { formatarCelula } from '@/components/registros/celulas';
 import { IconeProblemas } from '@/components/registros/icone-problemas';
 import type { RelacionamentoTabela } from '@/components/registros/tipos';
@@ -9,7 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ehNumerico } from '@/lib/schemas/entidades';
-import { MAXIMO_IDS_FILTRO } from '@/lib/schemas/filtros';
+import { MAXIMO_ID_FILTRO } from '@/lib/schemas/filtros';
 import { cn } from '@/lib/utils_shadcn';
 import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, LoaderCircle, SearchIcon } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -25,14 +25,14 @@ type Props = {
   /** Vários registros (filtro "é um de"); sem isso, escolher um fecha a janela. */
   multiplo?: boolean;
   /** Já escolhidos, no modo múltiplo. */
-  selecionados?: RelacionamentoTabela[];
-  aoEscolher: (escolhidos: RelacionamentoTabela[]) => void;
+  lista_selecionado?: RelacionamentoTabela[];
+  aoEscolher: (lista_escolhido: RelacionamentoTabela[]) => void;
 };
 
 type Sucesso = Exclude<ResultadoPesquisa, { erro: string }>;
 
 /** Janela de pesquisa de registros de outra entidade, com paginação no banco. */
-export function PesquisaRegistros({ aberto, aoFechar, chave, formulario, titulo, multiplo, selecionados = [], aoEscolher }: Props) {
+export function PesquisaRegistros({ aberto, aoFechar, chave, formulario, titulo, multiplo, lista_selecionado = [], aoEscolher }: Props) {
   return (
     <Dialog open={aberto} onOpenChange={(abrir) => !abrir && aoFechar()}>
       <DialogContent className="grid max-h-[calc(100dvh-2rem)] grid-rows-[auto_auto_1fr_auto] sm:max-w-3xl">
@@ -43,7 +43,7 @@ export function PesquisaRegistros({ aberto, aoFechar, chave, formulario, titulo,
             formulario={formulario}
             titulo={titulo}
             multiplo={multiplo}
-            selecionados={selecionados}
+            lista_selecionado={lista_selecionado}
             aoEscolher={aoEscolher}
             aoFechar={aoFechar}
           />
@@ -58,16 +58,16 @@ function Conteudo({
   formulario,
   titulo,
   multiplo,
-  selecionados,
+  lista_selecionado,
   aoEscolher,
   aoFechar,
-}: Omit<Props, 'aberto'> & { selecionados: RelacionamentoTabela[] }) {
+}: Omit<Props, 'aberto'> & { lista_selecionado: RelacionamentoTabela[] }) {
   const [termo, setTermo] = useState('');
   const [pagina, setPagina] = useState(1);
   const [resultado, setResultado] = useState<Sucesso | null>(null);
   const [erro, setErro] = useState<string | null>(null);
   const [carregando, setCarregando] = useState(true);
-  const [escolhidos, setEscolhidos] = useState(selecionados);
+  const [lista_escolhido, setListaEscolhido] = useState(lista_selecionado);
   const pedido = useRef(0);
 
   useEffect(() => {
@@ -78,7 +78,7 @@ function Conteudo({
     // Espera a pessoa parar de digitar; respostas atrasadas de pesquisas antigas são ignoradas.
     const espera = setTimeout(
       async () => {
-        const resposta = await pesquisarRegistros({ chave, formulario, termo, pagina });
+        const resposta = await pesquisarRegistro({ chave, formulario, termo, pagina });
 
         if (numero !== pedido.current) return;
 
@@ -95,7 +95,7 @@ function Conteudo({
     return () => clearTimeout(espera);
   }, [chave, formulario, termo, pagina]);
 
-  const escolhido = (id: string) => escolhidos.some((item) => item.id === id);
+  const escolhido = (id: string) => lista_escolhido.some((item) => item.id === id);
 
   function escolher(linha: LinhaPesquisa) {
     // As regras do formulário não deixam usar este registro (o ícone da linha explica o motivo).
@@ -109,12 +109,14 @@ function Conteudo({
       return;
     }
 
-    setEscolhidos((atuais) => (atuais.some((atual) => atual.id === item.id) ? atuais.filter((atual) => atual.id !== item.id) : [...atuais, item]));
+    setListaEscolhido((lista_atual) =>
+      lista_atual.some((atual) => atual.id === item.id) ? lista_atual.filter((atual) => atual.id !== item.id) : [...lista_atual, item]
+    );
   }
 
-  const colunas = resultado?.colunas ?? [];
+  const lista_coluna = resultado?.lista_coluna ?? [];
   const inicio = resultado ? (resultado.pagina - 1) * resultado.porPagina + 1 : 0;
-  const demais = multiplo && escolhidos.length > MAXIMO_IDS_FILTRO;
+  const demais = multiplo && lista_escolhido.length > MAXIMO_ID_FILTRO;
 
   return (
     <>
@@ -147,7 +149,7 @@ function Conteudo({
           <p className="text-destructive p-6 text-center">{erro}</p>
         ) : !resultado ? (
           <p className="text-muted-foreground p-6 text-center">Carregando...</p>
-        ) : !resultado.linhas.length ? (
+        ) : !resultado.lista_linha.length ? (
           <p className="text-muted-foreground p-6 text-center">
             {termo ? `Nada encontrado para "${termo}".` : `Nenhum registro em ${resultado.destino} ainda.`}
           </p>
@@ -156,11 +158,11 @@ function Conteudo({
             <TableHeader>
               <TableRow>
                 <TableHead className="w-10" />
-                {colunas.length ? colunas.map((coluna) => <TableHead key={coluna.chave}>{coluna.nome}</TableHead>) : <TableHead>Registro</TableHead>}
+                {lista_coluna.length ? lista_coluna.map((coluna) => <TableHead key={coluna.chave}>{coluna.nome}</TableHead>) : <TableHead>Registro</TableHead>}
               </TableRow>
             </TableHeader>
             <TableBody>
-              {resultado.linhas.map((linha) => {
+              {resultado.lista_linha.map((linha) => {
                 const marcado = escolhido(linha.id);
 
                 return (
@@ -181,13 +183,13 @@ function Conteudo({
                     <TableCell className="text-muted-foreground text-xs tabular-nums">
                       <span className="flex items-center gap-1.5">
                         {marcado ? <CheckIcon className="text-primary size-4" aria-label="Marcado" /> : `#${linha.id}`}
-                        {linha.impedimento && <IconeProblemas titulo="Não pode ser escolhido" problemas={[linha.impedimento]} />}
+                        {linha.impedimento && <IconeProblemas titulo="Não pode ser escolhido" lista_problema={[linha.impedimento]} />}
                       </span>
                     </TableCell>
-                    {colunas.length ? (
-                      colunas.map((coluna) => (
+                    {lista_coluna.length ? (
+                      lista_coluna.map((coluna) => (
                         <TableCell key={coluna.chave} className={cn('max-w-56 truncate', ehNumerico(coluna.tipo) && 'text-right tabular-nums')}>
-                          {formatarCelula(coluna.tipo, linha.valores[coluna.chave], coluna.formato)}
+                          {formatarCelula(coluna.tipo, linha.valorPorChave[coluna.chave], coluna.formato)}
                         </TableCell>
                       ))
                     ) : (
@@ -214,13 +216,13 @@ function Conteudo({
                 <ChevronLeftIcon />
               </Button>
               <span className="tabular-nums">
-                {inicio}–{inicio + resultado.linhas.length - 1} de {resultado.total.toLocaleString('pt-BR')}
+                {inicio}–{inicio + resultado.lista_linha.length - 1} de {resultado.total.toLocaleString('pt-BR')}
               </span>
               <Button
                 variant="outline"
                 size="icon-sm"
                 onClick={() => setPagina(resultado.pagina + 1)}
-                disabled={resultado.pagina >= resultado.totalPaginas}
+                disabled={resultado.pagina >= resultado.totalPagina}
                 aria-label="Próxima página">
                 <ChevronRightIcon />
               </Button>
@@ -234,12 +236,12 @@ function Conteudo({
             </Button>
             <Button
               disabled={demais}
-              title={demais ? `Escolha no máximo ${MAXIMO_IDS_FILTRO} registros.` : undefined}
+              title={demais ? `Escolha no máximo ${MAXIMO_ID_FILTRO} registros.` : undefined}
               onClick={() => {
-                aoEscolher(escolhidos);
+                aoEscolher(lista_escolhido);
                 aoFechar();
               }}>
-              Usar {escolhidos.length} {escolhidos.length === 1 ? 'registro' : 'registros'}
+              Usar {lista_escolhido.length} {lista_escolhido.length === 1 ? 'registro' : 'registros'}
             </Button>
           </div>
         )}

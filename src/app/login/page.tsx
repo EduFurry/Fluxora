@@ -14,22 +14,22 @@ export default function Page() {
   const [carregando, setCarregando] = useState(false);
   const router = useRouter();
 
-  async function handleSubmit(event: SubmitEvent<HTMLFormElement>): Promise<void> {
+  async function enviar(event: SubmitEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     setCarregando(true);
 
     try {
       const formData = new FormData(event.currentTarget);
 
-      const response = await fetch('/api/usuario', {
+      const resposta = await fetch('/api/usuario', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: formData.get('email'), senha: formData.get('senha') }),
       });
 
-      if (!response.ok) {
-        const data = await response.json().catch(() => null);
-        toast.error(data?.erro ?? 'Não foi possível entrar. Tente novamente.');
+      if (!resposta.ok) {
+        const corpo = await resposta.json().catch(() => null);
+        toast.error(corpo?.erro ?? 'Não foi possível entrar. Tente novamente.');
         return;
       }
 
@@ -62,7 +62,7 @@ export default function Page() {
             <p className="text-muted-foreground text-sm">Entre na sua conta para continuar.</p>
           </div>
 
-          <form onSubmit={handleSubmit} className="space-y-5">
+          <form onSubmit={enviar} className="space-y-5">
             {/* E-mail */}
             <div className="space-y-2">
               <Label htmlFor="email">E-mail</Label>

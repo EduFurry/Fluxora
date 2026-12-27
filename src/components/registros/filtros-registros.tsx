@@ -6,18 +6,18 @@ import type { ColunaTabela } from '@/components/registros/tipos';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
-import { hoje, PERIODOS_RAPIDOS } from '@/lib/datas';
+import { hoje, LISTA_PERIODO } from '@/lib/datas';
 import { ehData, ehNumerico } from '@/lib/schemas/entidades';
 import {
-  COLUNAS_SISTEMA,
+  COLUNA_SISTEMA,
   condicaoCompleta,
   type CondicaoFiltro,
-  type Filtros,
-  filtrosPadrao,
-  mesmosFiltros,
-  OPERADORES_FILTRO_POR_TIPO,
+  type Filtro,
+  filtroPadrao,
+  mesmoFiltro,
+  OPERADOR_FILTRO_POR_TIPO,
   type OperadorFiltro,
-  ROTULOS_OPERADOR_FILTRO,
+  ROTULO_OPERADOR_FILTRO,
 } from '@/lib/schemas/filtros';
 import { FilterIcon, ListFilterPlusIcon, LoaderCircle, RotateCcwIcon, SearchIcon, XIcon } from 'lucide-react';
 import { useState } from 'react';
@@ -25,34 +25,34 @@ import { toast } from 'sonner';
 
 type Props = {
   /** Campos visíveis da entidade (os que podem ser filtrados). */
-  colunas: ColunaTabela[];
+  lista_coluna: ColunaTabela[];
   /** Filtros aplicados (já conferidos pelo servidor). */
-  aplicados: Filtros;
+  aplicado: Filtro;
   /** Nomes dos registros escolhidos nos filtros "é um de", por ID. */
-  rotulos: Record<string, string>;
+  rotuloPorId: Record<string, string>;
   aplicando: boolean;
-  aoAplicar: (filtros: Filtros) => void;
+  aoAplicar: (filtro: Filtro) => void;
 };
 
 type Condicao = CondicaoFiltro & { uid: number };
 
-type Rascunho = { periodo: { coluna: string; de: string; ate: string }; condicoes: Condicao[] };
+type Rascunho = { periodo: { coluna: string; de: string; ate: string }; lista_condicao: Condicao[] };
 
 let proximoUid = 0;
 
-function paraRascunho(filtros: Filtros): Rascunho {
+function paraRascunho(filtro: Filtro): Rascunho {
   return {
-    periodo: { coluna: filtros.periodo?.coluna ?? 'criado_em', de: filtros.periodo?.de ?? '', ate: filtros.periodo?.ate ?? '' },
-    condicoes: filtros.condicoes.map((condicao) => ({ ...condicao, uid: proximoUid++ })),
+    periodo: { coluna: filtro.periodo?.coluna ?? 'criado_em', de: filtro.periodo?.de ?? '', ate: filtro.periodo?.ate ?? '' },
+    lista_condicao: filtro.condicoes.map((condicao) => ({ ...condicao, uid: proximoUid++ })),
   };
 }
 
 /** As pendências são ligadas por um botão próprio, fora deste formulário: aqui só são mantidas. */
-function paraFiltros({ periodo, condicoes }: Rascunho, pendencias: Filtros['pendencias']): Filtros {
+function paraFiltro({ periodo, lista_condicao }: Rascunho, pendencia: Filtro['pendencias']): Filtro {
   return {
     periodo: periodo.de || periodo.ate ? { coluna: periodo.coluna, de: periodo.de || null, ate: periodo.ate || null } : null,
-    condicoes: condicoes.map(({ uid: _uid, ...condicao }) => condicao),
-    pendencias,
+    condicoes: lista_condicao.map(({ uid: _uid, ...condicao }) => condicao),
+    pendencias: pendencia,
   };
 }
 
@@ -60,33 +60,37 @@ function paraFiltros({ periodo, condicoes }: Rascunho, pendencias: Filtros['pend
  * Filtros acima da tabela: período (por padrão, o mês atual pela data de cadastro) e
  * condições por coluna. Nada é consultado até "Aplicar"; os filtros vão para a URL.
  */
-export function FiltrosRegistros({ colunas, aplicados, rotulos, aplicando, aoAplicar }: Props) {
-  const [rascunho, setRascunho] = useState(() => paraRascunho(aplicados));
-  const [nomes, setNomes] = useState(rotulos);
-  const colunaPorChave = new Map(colunas.map((coluna) => [coluna.chave, coluna]));
-  const colunasDeData = [
-    ...Object.entries(COLUNAS_SISTEMA).map(([valor, rotulo]) => ({ valor, rotulo })),
-    ...colunas.filter((coluna) => ehData(coluna.tipo)).map((coluna) => ({ valor: coluna.chave, rotulo: coluna.nome })),
+export function FiltrosRegistros({ lista_coluna, aplicado, rotuloPorId, aplicando, aoAplicar }: Props) {
+  const [rascunho, setRascunho] = useState(() => paraRascunho(aplicado));
+  const [nomePorId, setNomePorId] = useState(rotuloPorId);
+  const colunaPorChave = new Map(lista_coluna.map((coluna) => [coluna.chave, coluna]));
+  const lista_coluna_data = [
+    ...Object.entries(COLUNA_SISTEMA).map(([valor, rotulo]) => ({ valor, rotulo })),
+    ...lista_coluna.filter((coluna) => ehData(coluna.tipo)).map((coluna) => ({ valor: coluna.chave, rotulo: coluna.nome })),
   ];
-  const alterado = !mesmosFiltros(paraFiltros(rascunho, aplicados.pendencias), aplicados);
+  const alterado = !mesmoFiltro(paraFiltro(rascunho, aplicado.pendencias), aplicado);
 
   const alterarPeriodo = (mudanca: Partial<Rascunho['periodo']>) => setRascunho((atual) => ({ ...atual, periodo: { ...atual.periodo, ...mudanca } }));
 
   const alterarCondicao = (uid: number, mudanca: Partial<CondicaoFiltro>) =>
-    setRascunho((atual) => ({ ...atual, condicoes: atual.condicoes.map((condicao) => (condicao.uid === uid ? { ...condicao, ...mudanca } : condicao)) }));
+    setRascunho((atual) => ({
+      ...atual,
+      lista_condicao: atual.lista_condicao.map((condicao) => (condicao.uid === uid ? { ...condicao, ...mudanca } : condicao)),
+    }));
 
-  const removerCondicao = (uid: number) => setRascunho((atual) => ({ ...atual, condicoes: atual.condicoes.filter((condicao) => condicao.uid !== uid) }));
+  const removerCondicao = (uid: number) =>
+    setRascunho((atual) => ({ ...atual, lista_condicao: atual.lista_condicao.filter((condicao) => condicao.uid !== uid) }));
 
   function adicionarCondicao(coluna: ColunaTabela) {
-    const op = OPERADORES_FILTRO_POR_TIPO[coluna.tipo][0];
+    const op = OPERADOR_FILTRO_POR_TIPO[coluna.tipo][0];
 
-    setRascunho((atual) => ({ ...atual, condicoes: [...atual.condicoes, { uid: proximoUid++, chave: coluna.chave, op }] }));
+    setRascunho((atual) => ({ ...atual, lista_condicao: [...atual.lista_condicao, { uid: proximoUid++, chave: coluna.chave, op }] }));
   }
 
   function aplicar(evento?: React.FormEvent) {
     evento?.preventDefault();
 
-    const incompleta = rascunho.condicoes.find((condicao) => {
+    const incompleta = rascunho.lista_condicao.find((condicao) => {
       const coluna = colunaPorChave.get(condicao.chave);
 
       return coluna && !condicaoCompleta(condicao, coluna.tipo);
@@ -101,11 +105,11 @@ export function FiltrosRegistros({ colunas, aplicados, rotulos, aplicando, aoApl
       return;
     }
 
-    aoAplicar(paraFiltros(rascunho, aplicados.pendencias));
+    aoAplicar(paraFiltro(rascunho, aplicado.pendencias));
   }
 
   function restaurarPadrao() {
-    const padrao = filtrosPadrao();
+    const padrao = filtroPadrao();
 
     setRascunho(paraRascunho(padrao));
     aoAplicar(padrao);
@@ -117,7 +121,7 @@ export function FiltrosRegistros({ colunas, aplicados, rotulos, aplicando, aoApl
         <div className="grid gap-1">
           <span className="text-muted-foreground text-xs font-medium">Período por</span>
           <Escolha
-            itens={colunasDeData}
+            lista_item={lista_coluna_data}
             valor={rascunho.periodo.coluna}
             aoEscolher={(coluna) => alterarPeriodo({ coluna })}
             rotulo="Coluna de data do período"
@@ -132,12 +136,12 @@ export function FiltrosRegistros({ colunas, aplicados, rotulos, aplicando, aoApl
           <Input type="date" value={rascunho.periodo.ate} onChange={(e) => alterarPeriodo({ ate: e.target.value })} className="h-7 w-36" />
         </label>
         <Escolha
-          itens={PERIODOS_RAPIDOS.map((periodo) => ({ valor: periodo.id, rotulo: periodo.rotulo }))}
+          lista_item={LISTA_PERIODO.map((periodo) => ({ valor: periodo.id, rotulo: periodo.rotulo }))}
           valor={null}
           placeholder="Atalhos"
           rotulo="Atalhos de período"
           aoEscolher={(id) => {
-            const intervalo = PERIODOS_RAPIDOS.find((periodo) => periodo.id === id)?.intervalo(hoje());
+            const intervalo = LISTA_PERIODO.find((periodo) => periodo.id === id)?.intervalo(hoje());
 
             alterarPeriodo({ de: intervalo?.de ?? '', ate: intervalo?.ate ?? '' });
           }}
@@ -151,7 +155,7 @@ export function FiltrosRegistros({ colunas, aplicados, rotulos, aplicando, aoApl
           <DropdownMenuContent className="w-auto min-w-48">
             <DropdownMenuGroup>
               <DropdownMenuLabel>Filtrar por</DropdownMenuLabel>
-              {colunas.map((coluna) => (
+              {lista_coluna.map((coluna) => (
                 <DropdownMenuItem key={coluna.chave} onClick={() => adicionarCondicao(coluna)}>
                   {coluna.nome}
                 </DropdownMenuItem>
@@ -178,9 +182,9 @@ export function FiltrosRegistros({ colunas, aplicados, rotulos, aplicando, aoApl
         </div>
       </div>
 
-      {rascunho.condicoes.length > 0 && (
+      {rascunho.lista_condicao.length > 0 && (
         <ul className="grid gap-2 border-t pt-3">
-          {rascunho.condicoes.map((condicao) => {
+          {rascunho.lista_condicao.map((condicao) => {
             const coluna = colunaPorChave.get(condicao.chave);
 
             return (
@@ -189,10 +193,10 @@ export function FiltrosRegistros({ colunas, aplicados, rotulos, aplicando, aoApl
                   key={condicao.uid}
                   coluna={coluna}
                   condicao={condicao}
-                  nomes={nomes}
+                  nomePorId={nomePorId}
                   aoAlterar={(mudanca) => alterarCondicao(condicao.uid, mudanca)}
                   aoRemover={() => removerCondicao(condicao.uid)}
-                  aoNomear={(novos) => setNomes((atuais) => ({ ...atuais, ...novos }))}
+                  aoNomear={(novo) => setNomePorId((atual) => ({ ...atual, ...novo }))}
                 />
               )
             );
@@ -206,21 +210,21 @@ export function FiltrosRegistros({ colunas, aplicados, rotulos, aplicando, aoApl
 function LinhaCondicao({
   coluna,
   condicao,
-  nomes,
+  nomePorId,
   aoAlterar,
   aoRemover,
   aoNomear,
 }: {
   coluna: ColunaTabela;
   condicao: Condicao;
-  nomes: Record<string, string>;
+  nomePorId: Record<string, string>;
   aoAlterar: (mudanca: Partial<CondicaoFiltro>) => void;
   aoRemover: () => void;
-  aoNomear: (nomes: Record<string, string>) => void;
+  aoNomear: (nomePorId: Record<string, string>) => void;
 }) {
   const [pesquisando, setPesquisando] = useState(false);
-  const operadores = OPERADORES_FILTRO_POR_TIPO[coluna.tipo];
-  const ids = condicao.ids ?? [];
+  const lista_operador = OPERADOR_FILTRO_POR_TIPO[coluna.tipo];
+  const lista_id = condicao.ids ?? [];
 
   function entrada(campo: 'valor' | 'valor2', placeholder: string) {
     const comum = { value: condicao[campo] ?? '', onChange: (e: React.ChangeEvent<HTMLInputElement>) => aoAlterar({ [campo]: e.target.value }) };
@@ -231,7 +235,7 @@ function LinhaCondicao({
     return <Input {...comum} placeholder={placeholder} aria-label={placeholder} className="h-7 w-48" maxLength={255} />;
   }
 
-  function valores() {
+  function entradaValor() {
     switch (condicao.op) {
       case 'entre':
         return (
@@ -248,17 +252,22 @@ function LinhaCondicao({
       case 'algum_de':
         return (
           <>
-            {ids.map((id) => (
+            {lista_id.map((id) => (
               <span key={id} className="bg-muted inline-flex max-w-56 items-center gap-1 rounded-md py-0.5 pr-0.5 pl-2 text-sm">
-                <span className="truncate">{nomes[id] ?? `Registro #${id}`}</span>
-                <Button type="button" variant="ghost" size="icon-xs" onClick={() => aoAlterar({ ids: ids.filter((item) => item !== id) })} aria-label="Remover">
+                <span className="truncate">{nomePorId[id] ?? `Registro #${id}`}</span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  onClick={() => aoAlterar({ ids: lista_id.filter((item) => item !== id) })}
+                  aria-label="Remover">
                   <XIcon />
                 </Button>
               </span>
             ))}
             <Button type="button" variant="outline" size="sm" onClick={() => setPesquisando(true)}>
               <SearchIcon />
-              {ids.length ? 'Alterar' : 'Escolher registros'}
+              {lista_id.length ? 'Alterar' : 'Escolher registros'}
             </Button>
             <PesquisaRegistros
               aberto={pesquisando}
@@ -266,10 +275,10 @@ function LinhaCondicao({
               chave={coluna.chave}
               titulo={`Filtrar por ${coluna.nome}`}
               multiplo
-              selecionados={ids.map((id) => ({ id, rotulo: nomes[id] ?? `Registro #${id}` }))}
-              aoEscolher={(escolhidos) => {
-                aoNomear(Object.fromEntries(escolhidos.map((item) => [item.id, item.rotulo])));
-                aoAlterar({ ids: escolhidos.map((item) => item.id) });
+              lista_selecionado={lista_id.map((id) => ({ id, rotulo: nomePorId[id] ?? `Registro #${id}` }))}
+              aoEscolher={(lista_escolhido) => {
+                aoNomear(Object.fromEntries(lista_escolhido.map((item) => [item.id, item.rotulo])));
+                aoAlterar({ ids: lista_escolhido.map((item) => item.id) });
               }}
             />
           </>
@@ -283,12 +292,12 @@ function LinhaCondicao({
     <li className="flex flex-wrap items-center gap-2">
       <span className="min-w-24 text-sm font-medium">{coluna.nome}</span>
       <Escolha
-        itens={operadores.map((op) => ({ valor: op, rotulo: ROTULOS_OPERADOR_FILTRO[op] }))}
+        lista_item={lista_operador.map((op) => ({ valor: op, rotulo: ROTULO_OPERADOR_FILTRO[op] }))}
         valor={condicao.op}
         aoEscolher={(op: OperadorFiltro) => aoAlterar({ op })}
         rotulo={`Condição do filtro de ${coluna.nome}`}
       />
-      {valores()}
+      {entradaValor()}
       <Button type="button" variant="ghost" size="icon-sm" onClick={aoRemover} aria-label={`Remover filtro de ${coluna.nome}`} className="ml-auto">
         <XIcon />
       </Button>

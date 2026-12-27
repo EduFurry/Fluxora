@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { prisma } from '@/lib/prisma';
-import { getSession } from '@/lib/session';
+import { lerSessao } from '@/lib/session';
 import { redirect } from 'next/navigation';
 import { cache } from 'react';
 
@@ -14,12 +14,12 @@ import { cache } from 'react';
  * @returns O usuário (`{ id, nome, email }`) ou `null` se não houver
  *          sessão válida ou o usuário não existir.
  */
-export const verifySession = cache(async () => {
-  const session = await getSession();
+export const verificarSessao = cache(async () => {
+  const sessao = await lerSessao();
 
-  if (!session) return null;
+  if (!sessao) return null;
 
-  const usuario = await prisma.usuarios.findUnique({ where: { id: session.Usuario_id }, select: { id: true, nome: true, email: true } });
+  const usuario = await prisma.usuario.findUnique({ where: { id: sessao.Usuario_id }, select: { id: true, nome: true, email: true } });
 
   if (!usuario) return null;
   else return usuario;
@@ -31,10 +31,10 @@ export const verifySession = cache(async () => {
  *
  * @returns O usuário autenticado (`{ id, nome, email }`).
  */
-export async function requireSession() {
-  const session = await verifySession();
+export async function exigirSessao() {
+  const sessao = await verificarSessao();
 
-  if (!session) redirect('/login');
+  if (!sessao) redirect('/login');
 
-  return session;
+  return sessao;
 }

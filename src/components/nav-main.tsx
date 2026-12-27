@@ -22,28 +22,28 @@ import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
-const TOTAL_RECENTES = 5;
-const SECOES_ABERTAS = ['areas', 'favoritas', 'recentes'];
+const TOTAL_RECENTE = 5;
+const LISTA_SECAO_ABERTA = ['areas', 'favoritas', 'recentes'];
 
-const paginas = [
+const lista_pagina = [
   { titulo: 'Minhas áreas', url: '/dashboard', icone: HouseIcon },
   { titulo: 'Compartilhado comigo', url: '/dashboard/compartilhados', icone: UsersIcon },
 ];
 
-const listaDeTextos = (valor: unknown): valor is string[] => Array.isArray(valor) && valor.every((item) => typeof item === 'string');
+const ehListaTexto = (valor: unknown): valor is string[] => Array.isArray(valor) && valor.every((item) => typeof item === 'string');
 
 /** Sanfona "Áreas de trabalho": links das páginas de áreas e, dentro dela, as sanfonas de favoritas e acesso rápido. */
-export function NavMain({ areas }: { areas: AreaNavegacao[] }) {
+export function NavMain({ lista_area }: { lista_area: AreaNavegacao[] }) {
   const pathname = usePathname();
   const areaAtual = pathname.match(/^\/dashboard\/areas\/(\d+)(?:\/|$)/)?.[1];
   const { state, isMobile, setOpen, setOpenMobile } = useSidebar();
   const recolhida = state === 'collapsed' && !isMobile;
-  const [abertas, setAbertas] = usePreferencia('fluxora:navegacao:sanfonas', SECOES_ABERTAS, listaDeTextos);
+  const [lista_aberta, setListaAberta] = usePreferencia('fluxora:navegacao:sanfonas', LISTA_SECAO_ABERTA, ehListaTexto);
 
   // O layout não é refeito ao navegar; por isso favoritas e recentes são atualizadas aqui e gravadas em paralelo.
-  const [favoritas, setFavoritas] = useState(() => new Set(areas.filter((area) => area.favorita).map((area) => area.id)));
-  const [recentes, setRecentes] = useState(() =>
-    areas
+  const [lista_favorita, setListaFavorita] = useState(() => new Set(lista_area.filter((area) => area.favorita).map((area) => area.id)));
+  const [lista_recente, setListaRecente] = useState(() =>
+    lista_area
       .filter((area) => area.acessadoEm !== null)
       .sort((a, b) => b.acessadoEm! - a.acessadoEm!)
       .map((area) => area.id)
@@ -52,23 +52,23 @@ export function NavMain({ areas }: { areas: AreaNavegacao[] }) {
   useEffect(() => {
     if (!areaAtual) return;
 
-    setRecentes((atuais) => [areaAtual, ...atuais.filter((id) => id !== areaAtual)]);
+    setListaRecente((lista_atual) => [areaAtual, ...lista_atual.filter((id) => id !== areaAtual)]);
     registrarAcessoArea(areaAtual).catch(() => {});
   }, [areaAtual]);
 
   function marcarFavorita(id: string, favorita: boolean) {
-    setFavoritas((atuais) => {
-      const novas = new Set(atuais);
+    setListaFavorita((lista_atual) => {
+      const lista_nova = new Set(lista_atual);
 
-      if (favorita) novas.add(id);
-      else novas.delete(id);
+      if (favorita) lista_nova.add(id);
+      else lista_nova.delete(id);
 
-      return novas;
+      return lista_nova;
     });
   }
 
   async function alternarFavorita(id: string) {
-    const favorita = !favoritas.has(id);
+    const favorita = !lista_favorita.has(id);
 
     marcarFavorita(id, favorita);
 
@@ -84,28 +84,34 @@ export function NavMain({ areas }: { areas: AreaNavegacao[] }) {
     // Recolhida, a barra só mostra ícones: clicar em um expande a barra já com a seção aberta.
     if (recolhida) setOpen(true);
 
-    const outras = abertas.filter((item) => item !== chave);
+    const lista_outra = lista_aberta.filter((item) => item !== chave);
 
-    setAbertas(abrir || recolhida ? [...outras, chave] : outras);
+    setListaAberta(abrir || recolhida ? [...lista_outra, chave] : lista_outra);
   }
 
-  const sanfonas = [
-    { chave: 'favoritas', titulo: 'Favoritas', icone: StarIcon, vazio: 'Nenhuma área favorita', itens: areas.filter((area) => favoritas.has(area.id)) },
+  const lista_sanfona = [
+    {
+      chave: 'favoritas',
+      titulo: 'Favoritas',
+      icone: StarIcon,
+      vazio: 'Nenhuma área favorita',
+      lista_item: lista_area.filter((area) => lista_favorita.has(area.id)),
+    },
     {
       chave: 'recentes',
       titulo: 'Acesso rápido',
       icone: ClockIcon,
       vazio: 'Nenhum acesso recente',
-      itens: recentes.flatMap((id) => areas.find((area) => area.id === id) ?? []).slice(0, TOTAL_RECENTES),
+      lista_item: lista_recente.flatMap((id) => lista_area.find((area) => area.id === id) ?? []).slice(0, TOTAL_RECENTE),
     },
   ];
 
-  const seta = (chave: string) => <ChevronRightIcon className={cn('ml-auto transition-transform', abertas.includes(chave) && 'rotate-90')} />;
+  const seta = (chave: string) => <ChevronRightIcon className={cn('ml-auto transition-transform', lista_aberta.includes(chave) && 'rotate-90')} />;
 
   return (
     <SidebarGroup>
       <SidebarMenu>
-        <Collapsible open={abertas.includes('areas')} onOpenChange={(abrir) => alternarSecao('areas', abrir)} render={<SidebarMenuItem />}>
+        <Collapsible open={lista_aberta.includes('areas')} onOpenChange={(abrir) => alternarSecao('areas', abrir)} render={<SidebarMenuItem />}>
           <CollapsibleTrigger render={<SidebarMenuButton tooltip="Áreas de trabalho" />}>
             <FoldersIcon />
             <span>Áreas de trabalho</span>
@@ -113,7 +119,7 @@ export function NavMain({ areas }: { areas: AreaNavegacao[] }) {
           </CollapsibleTrigger>
           <CollapsibleContent>
             <SidebarMenuSub className="mr-0 pr-0">
-              {paginas.map((pagina) => (
+              {lista_pagina.map((pagina) => (
                 <SidebarMenuSubItem key={pagina.url}>
                   <SidebarMenuSubButton isActive={pathname === pagina.url} render={<Link href={pagina.url} onClick={() => setOpenMobile(false)} />}>
                     <pagina.icone />
@@ -122,10 +128,10 @@ export function NavMain({ areas }: { areas: AreaNavegacao[] }) {
                 </SidebarMenuSubItem>
               ))}
 
-              {sanfonas.map((sanfona) => (
+              {lista_sanfona.map((sanfona) => (
                 <Collapsible
                   key={sanfona.chave}
-                  open={abertas.includes(sanfona.chave)}
+                  open={lista_aberta.includes(sanfona.chave)}
                   onOpenChange={(abrir) => alternarSecao(sanfona.chave, abrir)}
                   render={<SidebarMenuSubItem />}>
                   <CollapsibleTrigger render={<SidebarMenuSubButton className="w-full" render={<button type="button" />} />}>
@@ -135,9 +141,9 @@ export function NavMain({ areas }: { areas: AreaNavegacao[] }) {
                   </CollapsibleTrigger>
                   <CollapsibleContent>
                     <SidebarMenuSub className="mr-0 pr-0">
-                      {sanfona.itens.length === 0 && <li className="text-muted-foreground px-2 py-1 text-xs">{sanfona.vazio}</li>}
-                      {sanfona.itens.map((area) => {
-                        const favorita = favoritas.has(area.id);
+                      {sanfona.lista_item.length === 0 && <li className="text-muted-foreground px-2 py-1 text-xs">{sanfona.vazio}</li>}
+                      {sanfona.lista_item.map((area) => {
+                        const favorita = lista_favorita.has(area.id);
 
                         return (
                           <SidebarMenuSubItem key={area.id} className="group/area">

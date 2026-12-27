@@ -3,7 +3,7 @@
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
 type Props<T extends string> = {
-  itens: { valor: T; rotulo: string }[];
+  lista_item: { valor: T; rotulo: string }[];
   valor: T | null;
   aoEscolher: (valor: T) => void;
   /** Nome acessível do campo. */
@@ -15,10 +15,10 @@ type Props<T extends string> = {
 };
 
 /** Lista de escolha simples (texto → valor), sobre o Select do Base UI. */
-export function Escolha<T extends string>({ itens, valor, aoEscolher, rotulo, placeholder, tamanho = 'sm', desabilitado, className }: Props<T>) {
+export function Escolha<T extends string>({ lista_item, valor, aoEscolher, rotulo, placeholder, tamanho = 'sm', desabilitado, className }: Props<T>) {
   return (
     <Select
-      items={itens.map((item) => ({ value: item.valor, label: item.rotulo }))}
+      items={lista_item.map((item) => ({ value: item.valor, label: item.rotulo }))}
       value={valor}
       onValueChange={(novo) => novo !== null && aoEscolher(novo as T)}
       disabled={desabilitado}>
@@ -26,7 +26,7 @@ export function Escolha<T extends string>({ itens, valor, aoEscolher, rotulo, pl
         <SelectValue placeholder={placeholder} />
       </SelectTrigger>
       <SelectContent>
-        {itens.map((item) => (
+        {lista_item.map((item) => (
           <SelectItem key={item.valor} value={item.valor}>
             {item.rotulo}
           </SelectItem>

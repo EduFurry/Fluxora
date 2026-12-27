@@ -9,7 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { agora, hoje } from '@/lib/datas';
 import { ehData, ehNumerico, type TipoCampo } from '@/lib/schemas/entidades';
-import { ehTamanho, MAXIMO_REGRAS_CAMPO, OPERADORES_REGRA_POR_TIPO, type RegraValor, rotuloDoOperador, valoresDaRegra } from '@/lib/schemas/regras';
+import { ehTamanho, MAXIMO_REGRA_CAMPO, OPERADOR_REGRA_POR_TIPO, type RegraValor, rotuloOperador, totalValorRegra } from '@/lib/schemas/regras';
 import { PlusIcon, XIcon } from 'lucide-react';
 
 type Props = { campo: CampoDisponivel; item: ItemLayout; aoAlterar: (alteracao: Partial<ItemLayout>) => void };
@@ -17,7 +17,7 @@ type Props = { campo: CampoDisponivel; item: ItemLayout; aoAlterar: (alteracao: 
 /** Valor inicial de uma regra nova: nas datas, "hoje" é o caso mais comum. */
 const novaRegra = (tipo: TipoCampo, atributo: string | null): RegraValor => ({
   atributo,
-  operador: ehData(tipo) ? 'menor_igual' : OPERADORES_REGRA_POR_TIPO[tipo][0],
+  operador: ehData(tipo) ? 'menor_igual' : OPERADOR_REGRA_POR_TIPO[tipo][0],
   valor: ehData(tipo) ? 'hoje' : '',
   valor2: ehData(tipo) ? 'hoje' : '',
 });
@@ -37,7 +37,7 @@ export function ValorPadrao({ campo, item, aoAlterar }: Props) {
         return (
           <div className="grid gap-1.5">
             <Escolha
-              itens={[
+              lista_item={[
                 { valor: 'nenhum', rotulo: 'Sem valor padrão' },
                 { valor: 'agora', rotulo: 'Momento do preenchimento' },
                 { valor: 'fixa', rotulo: 'Data e hora fixas' },
@@ -77,13 +77,13 @@ export function ValorPadrao({ campo, item, aoAlterar }: Props) {
 export function RegrasCampo({ campo, item, aoAlterar }: Props) {
   const ehObjeto = campo.tipo === 'relacionamento';
   const alterar = (indice: number, mudanca: Partial<RegraValor>) =>
-    aoAlterar({ regras: item.regras.map((regra, i) => (i === indice ? { ...regra, ...mudanca } : regra)) });
+    aoAlterar({ lista_regra: item.lista_regra.map((regra, i) => (i === indice ? { ...regra, ...mudanca } : regra)) });
 
   function adicionar() {
-    const atributo = campo.atributos[0];
+    const atributo = campo.lista_atributo[0];
     const tipo = ehObjeto ? atributo.tipo : campo.tipo;
 
-    aoAlterar({ regras: [...item.regras, novaRegra(tipo, ehObjeto ? atributo.chave : null)] });
+    aoAlterar({ lista_regra: [...item.lista_regra, novaRegra(tipo, ehObjeto ? atributo.chave : null)] });
   }
 
   return (
@@ -97,13 +97,13 @@ export function RegrasCampo({ campo, item, aoAlterar }: Props) {
         </p>
       </div>
 
-      {item.regras.map((regra, indice) => {
-        const atributo = campo.atributos.find((opcao) => opcao.chave === regra.atributo);
+      {item.lista_regra.map((regra, indice) => {
+        const atributo = campo.lista_atributo.find((opcao) => opcao.chave === regra.atributo);
         const alvo = ehObjeto ? atributo : campo;
 
         if (!alvo) return null;
 
-        const quantos = valoresDaRegra(regra.operador);
+        const quantos = totalValorRegra(regra.operador);
 
         function entrada(chave: 'valor' | 'valor2', rotulo: string) {
           const comum = {
@@ -125,10 +125,10 @@ export function RegrasCampo({ campo, item, aoAlterar }: Props) {
           <div key={indice} className="bg-muted/40 grid gap-1.5 rounded-lg border p-2" role="group" aria-label={`Regra ${indice + 1}`}>
             {ehObjeto && (
               <Escolha
-                itens={campo.atributos.map((opcao) => ({ valor: opcao.chave, rotulo: opcao.nome }))}
+                lista_item={campo.lista_atributo.map((opcao) => ({ valor: opcao.chave, rotulo: opcao.nome }))}
                 valor={regra.atributo ?? null}
                 aoEscolher={(chave) => {
-                  const novo = campo.atributos.find((opcao) => opcao.chave === chave)!;
+                  const novo = campo.lista_atributo.find((opcao) => opcao.chave === chave)!;
 
                   alterar(indice, novaRegra(novo.tipo, chave));
                 }}
@@ -138,7 +138,7 @@ export function RegrasCampo({ campo, item, aoAlterar }: Props) {
             )}
             <div className="flex items-center gap-1">
               <Escolha
-                itens={OPERADORES_REGRA_POR_TIPO[alvo.tipo].map((operador) => ({ valor: operador, rotulo: rotuloDoOperador(operador, alvo.tipo) }))}
+                lista_item={OPERADOR_REGRA_POR_TIPO[alvo.tipo].map((operador) => ({ valor: operador, rotulo: rotuloOperador(operador, alvo.tipo) }))}
                 valor={regra.operador}
                 aoEscolher={(operador) => alterar(indice, { operador })}
                 rotulo="Condição"
@@ -148,7 +148,7 @@ export function RegrasCampo({ campo, item, aoAlterar }: Props) {
                 type="button"
                 variant="ghost"
                 size="icon-sm"
-                onClick={() => aoAlterar({ regras: item.regras.filter((_, i) => i !== indice) })}
+                onClick={() => aoAlterar({ lista_regra: item.lista_regra.filter((_, i) => i !== indice) })}
                 aria-label={`Remover regra ${indice + 1}`}>
                 <XIcon />
               </Button>
@@ -164,10 +164,10 @@ export function RegrasCampo({ campo, item, aoAlterar }: Props) {
         );
       })}
 
-      {ehObjeto && !campo.atributos.length ? (
+      {ehObjeto && !campo.lista_atributo.length ? (
         <p className="text-muted-foreground text-xs">Esta entidade não tem atributos que possam ser usados em regras.</p>
       ) : (
-        <Button type="button" variant="outline" size="sm" onClick={adicionar} disabled={item.regras.length >= MAXIMO_REGRAS_CAMPO}>
+        <Button type="button" variant="outline" size="sm" onClick={adicionar} disabled={item.lista_regra.length >= MAXIMO_REGRA_CAMPO}>
           <PlusIcon />
           Adicionar regra
         </Button>
@@ -185,7 +185,7 @@ function OperandoData({ valor, aoAlterar, rotulo, opcional }: { valor: string; a
   return (
     <div className="grid gap-1.5">
       <Escolha
-        itens={[
+        lista_item={[
           ...(opcional ? [{ valor: 'nenhum' as const, rotulo: 'Sem valor padrão' }] : []),
           { valor: 'hoje', rotulo: 'Hoje' },
           { valor: 'depois', rotulo: 'Dias depois de hoje' },

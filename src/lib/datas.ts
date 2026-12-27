@@ -7,7 +7,7 @@ const formatoIso = new Intl.DateTimeFormat('en-CA', { timeZone: FUSO, year: 'num
 export const hoje = (agora = new Date()) => formatoIso.format(agora);
 
 /** Soma (ou subtrai) dias de uma data `AAAA-MM-DD`. */
-export function somarDias(data: string, dias: number) {
+export function somarDia(data: string, dias: number) {
   const base = new Date(`${data}T00:00:00Z`);
 
   base.setUTCDate(base.getUTCDate() + dias);
@@ -28,7 +28,7 @@ export function mesDe(data: string, meses = 0) {
  * Instante (UTC) em que começa o dia `AAAA-MM-DD` no fuso da empresa — o banco guarda
  * `criado_em`/`atualizado_em` em UTC.
  */
-export function inicioDoDiaUtc(data: string) {
+export function inicioDiaUtc(data: string) {
   const meiaNoiteUtc = new Date(`${data}T00:00:00Z`);
   const nome =
     new Intl.DateTimeFormat('en-US', { timeZone: FUSO, timeZoneName: 'longOffset' }).formatToParts(meiaNoiteUtc).find((parte) => parte.type === 'timeZoneName')
@@ -44,7 +44,7 @@ export function inicioDoDiaUtc(data: string) {
  * fuso (o Excel mostraria a hora UTC).
  */
 export function horaLocalComoUtc(data: Date) {
-  const partes = Object.fromEntries(
+  const partePorTipo = Object.fromEntries(
     new Intl.DateTimeFormat('en-US', {
       timeZone: FUSO,
       hourCycle: 'h23',
@@ -59,7 +59,7 @@ export function horaLocalComoUtc(data: Date) {
       .map((parte) => [parte.type, parte.value])
   );
 
-  return new Date(Date.UTC(+partes.year, +partes.month - 1, +partes.day, +partes.hour, +partes.minute, +partes.second));
+  return new Date(Date.UTC(+partePorTipo.year, +partePorTipo.month - 1, +partePorTipo.day, +partePorTipo.hour, +partePorTipo.minute, +partePorTipo.second));
 }
 
 /** `AAAA-MM-DD` → `DD/MM/AAAA`; outros textos voltam como estão. */
@@ -83,14 +83,14 @@ export function formatarDataHoraLocal(texto: string) {
 export function resolverData(valor: string, dia: string) {
   const relativa = /^hoje([+-]\d+)?$/.exec(valor);
 
-  return relativa ? somarDias(dia, Number(relativa[1] ?? 0)) : valor;
+  return relativa ? somarDia(dia, Number(relativa[1] ?? 0)) : valor;
 }
 
 /** Atalhos de período usados no filtro. `null` = todo o período. */
-export const PERIODOS_RAPIDOS: { id: string; rotulo: string; intervalo: (hoje: string) => { de: string; ate: string } | null }[] = [
+export const LISTA_PERIODO: { id: string; rotulo: string; intervalo: (hoje: string) => { de: string; ate: string } | null }[] = [
   { id: 'mes', rotulo: 'Este mês', intervalo: (dia) => mesDe(dia) },
   { id: 'mes-passado', rotulo: 'Mês passado', intervalo: (dia) => mesDe(dia, -1) },
-  { id: '30-dias', rotulo: 'Últimos 30 dias', intervalo: (dia) => ({ de: somarDias(dia, -29), ate: dia }) },
+  { id: '30-dias', rotulo: 'Últimos 30 dias', intervalo: (dia) => ({ de: somarDia(dia, -29), ate: dia }) },
   { id: 'ano', rotulo: 'Este ano', intervalo: (dia) => ({ de: `${dia.slice(0, 4)}-01-01`, ate: `${dia.slice(0, 4)}-12-31` }) },
   { id: 'tudo', rotulo: 'Todo o período', intervalo: () => null },
 ];

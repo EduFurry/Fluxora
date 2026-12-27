@@ -10,9 +10,9 @@ export function formatarCelula(tipo: TipoCampo, valor: unknown, formato: Formato
 }
 
 /** Valor da célula usado nas regras de formatação: o nome exibido, nos relacionamentos. */
-export const valorDaCelula = (coluna: ColunaTabela, registro: RegistroTabela) =>
-  coluna.tipo === 'relacionamento' ? registro.relacionamentos[coluna.chave]?.rotulo : registro.valores[coluna.chave];
+export const valorCelula = (coluna: ColunaTabela, registro: RegistroTabela) =>
+  coluna.tipo === 'relacionamento' ? registro.relacionamentoPorChave[coluna.chave]?.rotulo : registro.valorPorChave[coluna.chave];
 
 /** Valor usado no resumo: o ID do registro escolhido, nos relacionamentos (dois "João" diferentes contam como dois). */
-export const valorParaResumo = (coluna: ColunaTabela, registro: RegistroTabela) =>
-  coluna.tipo === 'relacionamento' ? registro.relacionamentos[coluna.chave]?.id : registro.valores[coluna.chave];
+export const valorResumo = (coluna: ColunaTabela, registro: RegistroTabela) =>
+  coluna.tipo === 'relacionamento' ? registro.relacionamentoPorChave[coluna.chave]?.id : registro.valorPorChave[coluna.chave];

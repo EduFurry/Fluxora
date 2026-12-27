@@ -8,20 +8,20 @@ import { ehNumerico, lerFormato, type TipoCampo } from '@/lib/schemas/entidades'
 import { createHash } from 'node:crypto';
 
 /**
- * Índices dos valores dos registros (`registros_indices`), para os campos marcados como
- * `unico` ou `indexado`. A tabela é derivada de `registros.dados`: toda gravação de registro
- * chama {@link indexarRegistro} e toda mudança desses flags chama {@link refazerIndices}, sempre
+ * Índices dos valores dos registros (`registro_indice`), para os campos marcados como
+ * `unico` ou `indexado`. A tabela é derivada de `registro.dados`: toda gravação de registro
+ * chama {@link indexarRegistro} e toda mudança desses flags chama {@link refazerIndice}, sempre
  * na mesma transação. Campos ocultos não têm índice.
  */
 
 export type CampoIndexavel = { id: bigint; chave: string; nome: string; tipo: TipoCampo; unico: boolean; indexado: boolean; configuracao?: string | null };
 
-/** O campo tem linhas em `registros_indices`? Os únicos sempre têm. */
+/** O campo tem linhas em `registro_indice`? Os únicos sempre têm. */
 export const temIndice = (campo: Pick<CampoIndexavel, 'unico' | 'indexado'>) => campo.unico || campo.indexado;
 
-/** Registros (alias `r`) achados pelo índice do campo. A condição usa as colunas de `registros_indices` (alias `i`). */
+/** Registros (alias `r`) achados pelo índice do campo. A condição usa as colunas de `registro_indice` (alias `i`). */
 export const peloIndice = (campoId: bigint, condicao: Prisma.Sql) =>
-  Prisma.sql`r.id IN (SELECT i.Registro_id FROM registros_indices i WHERE i.Campo_entidade_id = ${campoId} AND ${condicao})`;
+  Prisma.sql`r.id IN (SELECT i.Registro_id FROM registro_indice i WHERE i.Campo_entidade_id = ${campoId} AND ${condicao})`;
 
 /**
  * Identidade do valor em campos únicos. Maiúsculas e espaços a mais não diferenciam ("ANA@x.com" =
@@ -34,8 +34,8 @@ function chaveUnica(valor: string | number) {
 }
 
 /** Linhas de índice de um registro: uma por campo indexado com valor. */
-function linhasDoRegistro(registroId: bigint, campos: CampoIndexavel[], dados: Record<string, unknown>) {
-  return campos.filter(temIndice).flatMap((campo): Prisma.registros_indicesCreateManyInput[] => {
+function listarLinhaIndice(registroId: bigint, lista_campo: CampoIndexavel[], dados: Record<string, unknown>) {
+  return lista_campo.filter(temIndice).flatMap((campo): Prisma.registro_indiceCreateManyInput[] => {
     const valor = dados[campo.chave];
     const numerico = ehNumerico(campo.tipo);
 
@@ -63,41 +63,41 @@ function linhasDoRegistro(registroId: bigint, campos: CampoIndexavel[], dados: R
 export async function indexarRegistro<C extends CampoIndexavel>(
   tx: Prisma.TransactionClient,
   registroId: bigint,
-  campos: C[],
+  lista_campo: C[],
   dados: Record<string, unknown>
 ): Promise<C[]> {
-  if (!campos.some(temIndice)) return [];
+  if (!lista_campo.some(temIndice)) return [];
 
-  const linhas = linhasDoRegistro(registroId, campos, dados);
-  const unicas = linhas.filter((linha) => linha.valor_unico);
-  const repetidas = unicas.length
-    ? await tx.registros_indices.findMany({
-        where: { Registro_id: { not: registroId }, OR: unicas.map(({ Campo_entidade_id, valor_unico }) => ({ Campo_entidade_id, valor_unico })) },
+  const lista_linha = listarLinhaIndice(registroId, lista_campo, dados);
+  const lista_unica = lista_linha.filter((linha) => linha.valor_unico);
+  const lista_repetida = lista_unica.length
+    ? await tx.registro_indice.findMany({
+        where: { Registro_id: { not: registroId }, OR: lista_unica.map(({ Campo_entidade_id, valor_unico }) => ({ Campo_entidade_id, valor_unico })) },
         select: { Campo_entidade_id: true },
       })
     : [];
 
-  if (repetidas.length) {
-    const ids = new Set(repetidas.map((linha) => linha.Campo_entidade_id));
+  if (lista_repetida.length) {
+    const lista_id = new Set(lista_repetida.map((linha) => linha.Campo_entidade_id));
 
-    return campos.filter((campo) => ids.has(campo.id));
+    return lista_campo.filter((campo) => lista_id.has(campo.id));
   }
 
-  await tx.registros_indices.deleteMany({ where: { Registro_id: registroId } });
-  if (linhas.length) await tx.registros_indices.createMany({ data: linhas });
+  await tx.registro_indice.deleteMany({ where: { Registro_id: registroId } });
+  if (lista_linha.length) await tx.registro_indice.createMany({ data: lista_linha });
 
   return [];
 }
 
-export async function apagarIndices(tx: Prisma.TransactionClient, camposIds: bigint[]) {
-  if (camposIds.length) await tx.registros_indices.deleteMany({ where: { Campo_entidade_id: { in: camposIds } } });
+export async function apagarIndice(tx: Prisma.TransactionClient, lista_id_campo: bigint[]) {
+  if (lista_id_campo.length) await tx.registro_indice.deleteMany({ where: { Campo_entidade_id: { in: lista_id_campo } } });
 }
 
 /** Registros lidos (e linhas gravadas) por vez ao refazer os índices. */
 const PEDACO = 5_000;
 
 /** Valores repetidos citados na mensagem de erro. */
-const MAXIMO_EXEMPLOS = 3;
+const MAXIMO_EXEMPLO = 3;
 
 /**
  * Refaz os índices dos campos cujos flags mudaram, com os valores já cadastrados. Precisa da
@@ -105,62 +105,63 @@ const MAXIMO_EXEMPLOS = 3;
  *
  * @throws ErroIntegridade se um campo que passa a ser único tiver valores repetidos.
  */
-export async function refazerIndices(tx: Prisma.TransactionClient, entidadeId: bigint, campos: CampoIndexavel[]) {
-  await apagarIndices(
+export async function refazerIndice(tx: Prisma.TransactionClient, entidadeId: bigint, lista_campo: CampoIndexavel[]) {
+  await apagarIndice(
     tx,
-    campos.map((campo) => campo.id)
+    lista_campo.map((campo) => campo.id)
   );
 
-  const indexados = campos.filter(temIndice);
+  const lista_campo_indexado = lista_campo.filter(temIndice);
 
-  if (!indexados.length) return;
+  if (!lista_campo_indexado.length) return;
 
-  const vistos = new Map(indexados.filter((campo) => campo.unico).map((campo) => [campo.id, new Set<string>()]));
+  const vistoPorCampo = new Map(lista_campo_indexado.filter((campo) => campo.unico).map((campo) => [campo.id, new Set<string>()]));
   /** Valores repetidos de cada campo: chave única → valor como a pessoa o vê. */
-  const repetidos = new Map<bigint, Map<string, string>>();
-  const campoPorId = new Map(indexados.map((campo) => [campo.id, campo]));
+  const repetidoPorCampo = new Map<bigint, Map<string, string>>();
+  const campoPorId = new Map(lista_campo_indexado.map((campo) => [campo.id, campo]));
 
   for (let ultimo = BigInt(0); ;) {
-    const registros = await tx.registros.findMany({
+    const lista_registro = await tx.registro.findMany({
       where: { Entidade_id: entidadeId, id: { gt: ultimo } },
       orderBy: { id: 'asc' },
       take: PEDACO,
       select: { id: true, dados: true },
     });
 
-    if (!registros.length) break;
+    if (!lista_registro.length) break;
 
-    ultimo = registros[registros.length - 1].id;
+    ultimo = lista_registro[lista_registro.length - 1].id;
 
-    const linhas = registros.flatMap((registro) => linhasDoRegistro(registro.id, indexados, lerDados(registro.dados)));
+    const lista_linha = lista_registro.flatMap((registro) => listarLinhaIndice(registro.id, lista_campo_indexado, lerDados(registro.dados)));
 
-    for (const linha of linhas) {
+    for (const linha of lista_linha) {
       if (!linha.valor_unico) continue;
 
       const campo = campoPorId.get(linha.Campo_entidade_id as bigint)!;
-      const chaves = vistos.get(campo.id)!;
+      const lista_chave = vistoPorCampo.get(campo.id)!;
 
-      if (chaves.has(linha.valor_unico)) {
-        const doCampo = repetidos.get(campo.id) ?? new Map<string, string>();
+      if (lista_chave.has(linha.valor_unico)) {
+        const valorRepetido = repetidoPorCampo.get(campo.id) ?? new Map<string, string>();
 
-        doCampo.set(linha.valor_unico, formatarValor(campo.tipo, linha.valor_numero ?? linha.valor_texto, lerFormato(campo.configuracao ?? null)));
-        repetidos.set(campo.id, doCampo);
-      } else chaves.add(linha.valor_unico);
+        valorRepetido.set(linha.valor_unico, formatarValor(campo.tipo, linha.valor_numero ?? linha.valor_texto, lerFormato(campo.configuracao ?? null)));
+        repetidoPorCampo.set(campo.id, valorRepetido);
+      } else lista_chave.add(linha.valor_unico);
     }
 
     // Já se sabe que a operação será recusada: continua só para contar os repetidos.
-    if (!repetidos.size)
-      for (let inicio = 0; inicio < linhas.length; inicio += PEDACO) await tx.registros_indices.createMany({ data: linhas.slice(inicio, inicio + PEDACO) });
+    if (!repetidoPorCampo.size)
+      for (let inicio = 0; inicio < lista_linha.length; inicio += PEDACO)
+        await tx.registro_indice.createMany({ data: lista_linha.slice(inicio, inicio + PEDACO) });
   }
 
-  const [primeiro] = repetidos;
+  const [primeiro] = repetidoPorCampo;
 
   if (!primeiro) return;
 
-  const [campoId, valores] = primeiro;
-  const exemplos = [...valores.values()].slice(0, MAXIMO_EXEMPLOS).map((valor) => `"${valor.length > 40 ? `${valor.slice(0, 40)}…` : valor}"`);
+  const [campoId, valorRepetido] = primeiro;
+  const lista_exemplo = [...valorRepetido.values()].slice(0, MAXIMO_EXEMPLO).map((valor) => `"${valor.length > 40 ? `${valor.slice(0, 40)}…` : valor}"`);
 
   throw new ErroIntegridade(
-    `O campo "${campoPorId.get(campoId)!.nome}" não pode ser único: ${valores.size === 1 ? 'um valor se repete' : `${valores.size} valores se repetem`} nos registros (${exemplos.join(', ')}${valores.size > exemplos.length ? '…' : ''}). Corrija e tente de novo.`
+    `O campo "${campoPorId.get(campoId)!.nome}" não pode ser único: ${valorRepetido.size === 1 ? 'um valor se repete' : `${valorRepetido.size} valores se repetem`} nos registros (${lista_exemplo.join(', ')}${valorRepetido.size > lista_exemplo.length ? '…' : ''}). Corrija e tente de novo.`
   );
 }

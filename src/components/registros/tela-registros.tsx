@@ -22,10 +22,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Textarea } from '@/components/ui/textarea';
 import { agora } from '@/lib/datas';
 import { ehNumerico } from '@/lib/schemas/entidades';
-import { filtrosDePendencias, filtrosPadrao, mesmosFiltros, PARAMETRO_FILTROS, type Filtros } from '@/lib/schemas/filtros';
+import { filtroPadrao, filtroPendencia, mesmoFiltro, PARAMETRO_FILTRO, type Filtro } from '@/lib/schemas/filtros';
 import type { RegraFormatacao } from '@/lib/schemas/formatacao';
-import { CLASSES_LARGURA } from '@/lib/schemas/formularios';
-import { diasDaEdicao, errosPorCampo, montarSchemaRegistro, valorParaEntrada, type ValorEntrada, type ValoresEntrada } from '@/lib/schemas/registros';
+import { CLASSE_LARGURA } from '@/lib/schemas/formularios';
+import { erroPorCampo, listarDiaEdicao, montarSchemaRegistro, valorParaEntrada, type EntradaPorChave, type ValorEntrada } from '@/lib/schemas/registros';
 import { padraoParaEntrada } from '@/lib/schemas/regras';
 import { cn } from '@/lib/utils_shadcn';
 import {
@@ -51,45 +51,47 @@ type Props = {
   entidadeId: string;
   dono: boolean;
   podeEditar: boolean;
-  layouts: LayoutPreenchimento[];
+  lista_layout: LayoutPreenchimento[];
   layoutInicial: string | null;
   /** Campos visíveis da entidade, na ordem definida pelo dono. */
-  colunas: ColunaTabela[];
+  lista_coluna: ColunaTabela[];
   /** Lote carregado do banco (a tabela pagina dentro dele). */
-  registros: RegistroTabela[];
+  lista_registro: RegistroTabela[];
   lote: InfoLote;
   /** Filtros aplicados, já conferidos pelo servidor. */
-  filtros: Filtros;
+  filtro: Filtro;
   /** Nomes dos registros escolhidos nos filtros "é um de", por ID. */
-  rotulosFiltro: Record<string, string>;
-  regras: RegraFormatacao[];
+  rotuloPorId: Record<string, string>;
+  lista_regra: RegraFormatacao[];
   /** Registros a corrigir em cada formulário (`chaveLayout`); `null` = entidade grande demais para contar. */
-  totaisPendencias: Record<string, number> | null;
+  totalPendenciaPorLayout: Record<string, number> | null;
   /** "Agora" no servidor, para os valores padrão de data coincidirem com o HTML inicial. */
   momento: string;
 };
 
 /** Valores de um novo registro: os padrões do formulário; o resto, vazio. */
-function valoresIniciais(colunas: ColunaTabela[], layout: LayoutPreenchimento | null, momento: string): ValoresEntrada {
-  const padroes = new Map(layout?.linhas.flat().map((campo) => [campo.chave, campo.padrao]));
+function valorInicial(lista_coluna: ColunaTabela[], layout: LayoutPreenchimento | null, momento: string): EntradaPorChave {
+  const padraoPorChave = new Map(layout?.lista_linha.flat().map((campo) => [campo.chave, campo.padrao]));
 
-  return Object.fromEntries(colunas.map((coluna) => [coluna.chave, padraoParaEntrada(coluna.tipo, padroes.get(coluna.chave) ?? null, momento)]));
+  return Object.fromEntries(lista_coluna.map((coluna) => [coluna.chave, padraoParaEntrada(coluna.tipo, padraoPorChave.get(coluna.chave) ?? null, momento)]));
 }
 
-function valoresDoRegistro(colunas: ColunaTabela[], registro: RegistroTabela): ValoresEntrada {
+function valorRegistro(lista_coluna: ColunaTabela[], registro: RegistroTabela): EntradaPorChave {
   return Object.fromEntries(
-    colunas.map((coluna) => [
+    lista_coluna.map((coluna) => [
       coluna.chave,
-      coluna.tipo === 'relacionamento' ? (registro.relacionamentos[coluna.chave]?.id ?? '') : valorParaEntrada(coluna.tipo, registro.valores[coluna.chave]),
+      coluna.tipo === 'relacionamento'
+        ? (registro.relacionamentoPorChave[coluna.chave]?.id ?? '')
+        : valorParaEntrada(coluna.tipo, registro.valorPorChave[coluna.chave]),
     ])
   );
 }
 
 /** Nome curto de um registro: o primeiro campo de texto preenchido, ou o número. */
-function nomeDoRegistro(colunas: ColunaTabela[], registro: RegistroTabela) {
-  const coluna = colunas.find((item) => item.tipo === 'texto' && registro.valores[item.chave]);
+function nomeRegistro(lista_coluna: ColunaTabela[], registro: RegistroTabela) {
+  const coluna = lista_coluna.find((item) => item.tipo === 'texto' && registro.valorPorChave[item.chave]);
 
-  return coluna ? String(registro.valores[coluna.chave]) : `Registro #${registro.id}`;
+  return coluna ? String(registro.valorPorChave[coluna.chave]) : `Registro #${registro.id}`;
 }
 
 /**
@@ -101,43 +103,45 @@ export function TelaRegistros({
   entidadeId,
   dono,
   podeEditar,
-  layouts,
+  lista_layout,
   layoutInicial,
-  colunas,
-  registros,
+  lista_coluna,
+  lista_registro,
   lote,
-  filtros,
-  rotulosFiltro,
-  regras,
-  totaisPendencias,
+  filtro,
+  rotuloPorId,
+  lista_regra,
+  totalPendenciaPorLayout,
   momento,
 }: Props) {
   // Sem permissão de edição não há layouts (só a tabela é exibida).
-  const [layoutId, setLayoutId] = useState(() => layouts.find((layout) => layout.id === layoutInicial)?.id ?? (layouts[0] ? chaveLayout(layouts[0]) : null));
+  const [layoutId, setLayoutId] = useState(
+    () => lista_layout.find((layout) => layout.id === layoutInicial)?.id ?? (lista_layout[0] ? chaveLayout(lista_layout[0]) : null)
+  );
   const [emEdicao, setEmEdicao] = useState<RegistroTabela | null>(null);
-  const layout = layouts.find((item) => chaveLayout(item) === layoutId) ?? layouts[0] ?? null;
+  const layout = lista_layout.find((item) => chaveLayout(item) === layoutId) ?? lista_layout[0] ?? null;
   const formularioAtual = layout && chaveLayout(layout);
-  const [valores, setValores] = useState<ValoresEntrada>(() => valoresIniciais(colunas, layout, momento));
-  const [erros, setErros] = useState<Record<string, string>>({});
+  const [valorPorChave, setValorPorChave] = useState<EntradaPorChave>(() => valorInicial(lista_coluna, layout, momento));
+  const [erroPorChave, setErroPorChave] = useState<Record<string, string>>({});
   /** Nome exibido do registro escolhido em cada campo de relacionamento, pela chave. */
-  const [rotulos, setRotulos] = useState<Record<string, string>>({});
+  const [rotuloPorChave, setRotuloPorChave] = useState<Record<string, string>>({});
   const [salvando, startTransition] = useTransition();
   const [consultando, startConsulta] = useTransition();
   const formularioRef = useRef<HTMLFormElement>(null);
   const router = useRouter();
   const caminho = usePathname();
-  const parametros = useSearchParams();
+  const parametro = useSearchParams();
 
   /**
    * Muda a consulta pela URL (o servidor aplica os filtros no banco). Mudar os filtros volta
    * ao primeiro lote e à trava de ~1 MB.
    */
-  function consultar(mudanca: { filtros?: Filtros; lote?: number; tudo?: boolean }) {
-    const novos = new URLSearchParams(parametros.toString());
-    const definir = (nome: string, valor: string | null) => (valor === null ? novos.delete(nome) : novos.set(nome, valor));
+  function consultar(mudanca: { filtro?: Filtro; lote?: number; tudo?: boolean }) {
+    const parametroNovo = new URLSearchParams(parametro.toString());
+    const definir = (nome: string, valor: string | null) => (valor === null ? parametroNovo.delete(nome) : parametroNovo.set(nome, valor));
 
-    if (mudanca.filtros) {
-      definir(PARAMETRO_FILTROS, mesmosFiltros(mudanca.filtros, filtrosPadrao()) ? null : JSON.stringify(mudanca.filtros));
+    if (mudanca.filtro) {
+      definir(PARAMETRO_FILTRO, mesmoFiltro(mudanca.filtro, filtroPadrao()) ? null : JSON.stringify(mudanca.filtro));
       definir('lote', null);
       definir('tudo', null);
     }
@@ -147,55 +151,55 @@ export function TelaRegistros({
       definir('lote', null);
     }
 
-    const busca = novos.toString();
+    const busca = parametroNovo.toString();
 
     startConsulta(() => router.push(busca ? `${caminho}?${busca}` : caminho, { scroll: false }));
   }
 
   const mostrarFormulario = podeEditar && !!layout;
-  const totalPendencias = formularioAtual ? totaisPendencias?.[formularioAtual] : undefined;
-  const podeTerPendencias = !!layout?.linhas.flat().some((campo) => campo.obrigatorio || campo.regras.length);
+  const totalPendencia = formularioAtual ? totalPendenciaPorLayout?.[formularioAtual] : undefined;
+  const podeTerPendencia = !!layout?.lista_linha.flat().some((campo) => campo.obrigatorio || campo.lista_regra.length);
   // Sem contagem (entidade grande), o botão aparece sempre que houver regra a conferir.
-  const mostrarPendencias = podeEditar && (!!filtros.pendencias || (totaisPendencias ? !!totalPendencias : podeTerPendencias));
+  const mostrarPendencia = podeEditar && (!!filtro.pendencias || (totalPendenciaPorLayout ? !!totalPendencia : podeTerPendencia));
 
   /** Problemas do registro no formulário, para já aparecerem nos campos ao abrir a edição. */
-  const problemasDe = (registro: RegistroTabela, formulario: string | null) => (formulario && registro.pendencias[formulario]) || {};
+  const problemaRegistro = (registro: RegistroTabela, formulario: string | null) => (formulario && registro.pendenciaPorLayout[formulario]) || {};
 
   function trocarLayout(chave: string) {
-    const novo = layouts.find((item) => chaveLayout(item) === chave);
+    const novo = lista_layout.find((item) => chaveLayout(item) === chave);
 
     if (!novo) return;
 
     setLayoutId(chave);
-    setErros(emEdicao ? problemasDe(emEdicao, chave) : {});
+    setErroPorChave(emEdicao ? problemaRegistro(emEdicao, chave) : {});
 
     // No cadastro, valores já digitados ficam; o que ainda estava no padrão assume o do novo formulário.
     if (!emEdicao) {
-      const antigos = valoresIniciais(colunas, layout, agora());
-      const novos = valoresIniciais(colunas, novo, agora());
+      const padraoAntigo = valorInicial(lista_coluna, layout, agora());
+      const padraoNovo = valorInicial(lista_coluna, novo, agora());
 
-      setValores((atuais) =>
-        Object.fromEntries(Object.entries(atuais).map(([chave, valor]) => [chave, !valor || valor === antigos[chave] ? novos[chave] : valor]))
+      setValorPorChave((atual) =>
+        Object.fromEntries(Object.entries(atual).map(([chave, valor]) => [chave, !valor || valor === padraoAntigo[chave] ? padraoNovo[chave] : valor]))
       );
     }
 
     // O filtro de pendências segue as regras do formulário escolhido.
-    if (filtros.pendencias) consultar({ filtros: { ...filtros, pendencias: chave } });
+    if (filtro.pendencias) consultar({ filtro: { ...filtro, pendencias: chave } });
   }
 
   // A tabela usa os rótulos e a ordem do formulário escolhido; campos fora dele vêm no fim, com o nome da entidade.
-  const colunasDaTabela = useMemo(() => {
-    if (!layout) return colunas;
+  const lista_coluna_tabela = useMemo(() => {
+    if (!layout) return lista_coluna;
 
-    const doFormulario = layout.linhas.flat();
-    const chavesDoFormulario = new Set(doFormulario.map((campo) => campo.chave));
-    const colunaPorChave = new Map(colunas.map((coluna) => [coluna.chave, coluna]));
+    const lista_campo = layout.lista_linha.flat();
+    const lista_chave = new Set(lista_campo.map((campo) => campo.chave));
+    const colunaPorChave = new Map(lista_coluna.map((coluna) => [coluna.chave, coluna]));
 
     return [
-      ...doFormulario.flatMap((campo) => (colunaPorChave.has(campo.chave) ? [{ ...colunaPorChave.get(campo.chave)!, nome: campo.rotulo }] : [])),
-      ...colunas.filter((coluna) => !chavesDoFormulario.has(coluna.chave)),
+      ...lista_campo.flatMap((campo) => (colunaPorChave.has(campo.chave) ? [{ ...colunaPorChave.get(campo.chave)!, nome: campo.rotulo }] : [])),
+      ...lista_coluna.filter((coluna) => !lista_chave.has(coluna.chave)),
     ];
-  }, [layout, colunas]);
+  }, [layout, lista_coluna]);
 
   function focarPrimeiroCampo() {
     formularioRef.current?.querySelector<HTMLElement>('[data-campo]')?.focus();
@@ -205,9 +209,9 @@ export function TelaRegistros({
     if (emEdicao?.id === registro.id) return cancelarEdicao();
 
     setEmEdicao(registro);
-    setValores(valoresDoRegistro(colunas, registro));
-    setRotulos(Object.fromEntries(Object.entries(registro.relacionamentos).map(([chave, relacionado]) => [chave, relacionado.rotulo])));
-    setErros(problemasDe(registro, formularioAtual));
+    setValorPorChave(valorRegistro(lista_coluna, registro));
+    setRotuloPorChave(Object.fromEntries(Object.entries(registro.relacionamentoPorChave).map(([chave, relacionado]) => [chave, relacionado.rotulo])));
+    setErroPorChave(problemaRegistro(registro, formularioAtual));
 
     // Com o formulário acima da tabela, rola até ele para mostrar que entrou em edição.
     const formulario = formularioRef.current;
@@ -217,20 +221,20 @@ export function TelaRegistros({
 
   function cancelarEdicao() {
     setEmEdicao(null);
-    setValores(valoresIniciais(colunas, layout, agora()));
-    setRotulos({});
-    setErros({});
+    setValorPorChave(valorInicial(lista_coluna, layout, agora()));
+    setRotuloPorChave({});
+    setErroPorChave({});
   }
 
   function alterarValor(chave: string, valor: ValorEntrada) {
-    setValores((atuais) => ({ ...atuais, [chave]: valor }));
-    if (erros[chave]) setErros(({ [chave]: _removido, ...outros }) => outros);
+    setValorPorChave((atual) => ({ ...atual, [chave]: valor }));
+    if (erroPorChave[chave]) setErroPorChave(({ [chave]: _removido, ...restante }) => restante);
   }
 
   function tratarResultado(resultado: ResultadoRegistro, sucesso: string) {
     if ('erro' in resultado) {
       toast.error(resultado.erro);
-      setErros(resultado.errosCampos ?? {});
+      setErroPorChave(resultado.erroPorChave ?? {});
       return;
     }
 
@@ -245,13 +249,13 @@ export function TelaRegistros({
 
     if (!layout) return;
 
-    const campos = layout.linhas.flat();
-    const doFormulario = Object.fromEntries(campos.map((campo) => [campo.chave, valores[campo.chave]]));
-    const dias = diasDaEdicao(doFormulario, emEdicao && valoresDoRegistro(colunas, emEdicao), emEdicao?.dias ?? []);
-    const validacao = montarSchemaRegistro(campos, dias).safeParse(doFormulario);
+    const lista_campo = layout.lista_linha.flat();
+    const valorFormulario = Object.fromEntries(lista_campo.map((campo) => [campo.chave, valorPorChave[campo.chave]]));
+    const listarDia = listarDiaEdicao(valorFormulario, emEdicao && valorRegistro(lista_coluna, emEdicao), emEdicao?.lista_dia ?? []);
+    const validacao = montarSchemaRegistro(lista_campo, listarDia).safeParse(valorFormulario);
 
     if (!validacao.success) {
-      setErros(errosPorCampo(validacao.error));
+      setErroPorChave(erroPorCampo(validacao.error));
       toast.error(validacao.error.issues[0]?.message ?? 'Confira os campos destacados.');
       return;
     }
@@ -259,7 +263,7 @@ export function TelaRegistros({
     const registro = emEdicao;
 
     startTransition(async () => {
-      const comum = { Formulario_id: layout.id, valores: doFormulario };
+      const comum = { Formulario_id: layout.id, valorPorChave: valorFormulario };
       const resultado = registro ? await editarRegistro({ ...comum, Registro_id: registro.id }) : await criarRegistro({ ...comum, Entidade_id: entidadeId });
 
       tratarResultado(resultado, registro ? 'Alterações salvas.' : 'Registro cadastrado.');
@@ -269,7 +273,7 @@ export function TelaRegistros({
   function excluir() {
     const registro = emEdicao;
 
-    if (!registro || !window.confirm(`Excluir "${nomeDoRegistro(colunas, registro)}"?`)) return;
+    if (!registro || !window.confirm(`Excluir "${nomeRegistro(lista_coluna, registro)}"?`)) return;
 
     startTransition(async () => tratarResultado(await excluirRegistro(registro.id), 'Registro excluído.'));
   }
@@ -291,7 +295,7 @@ export function TelaRegistros({
               {emEdicao ? (
                 <h2 className="flex items-center gap-2 font-semibold">
                   <PencilIcon className="text-primary size-4 shrink-0" />
-                  <span className="truncate">Editando: {nomeDoRegistro(colunas, emEdicao)}</span>
+                  <span className="truncate">Editando: {nomeRegistro(lista_coluna, emEdicao)}</span>
                 </h2>
               ) : (
                 <h2 className="flex items-center gap-2 font-semibold">
@@ -303,16 +307,16 @@ export function TelaRegistros({
             </div>
 
             <div className="flex items-center gap-1">
-              {layouts.length > 1 && (
+              {lista_layout.length > 1 && (
                 <Select
-                  items={layouts.map((item) => ({ value: chaveLayout(item), label: item.nome }))}
+                  items={lista_layout.map((item) => ({ value: chaveLayout(item), label: item.nome }))}
                   value={layoutId}
                   onValueChange={(valor) => valor && trocarLayout(valor as string)}>
                   <SelectTrigger size="sm" aria-label="Formulário usado">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {layouts.map((item) => (
+                    {lista_layout.map((item) => (
                       <SelectItem key={chaveLayout(item)} value={chaveLayout(item)}>
                         {item.nome}
                       </SelectItem>
@@ -337,7 +341,7 @@ export function TelaRegistros({
           </div>
 
           <div className="grid gap-3">
-            {layout.linhas.map((linha, indice) => (
+            {layout.lista_linha.map((linha, indice) => (
               // Mesma grade do construtor: o que se monta lá é o que aparece aqui.
               <div key={indice} className="grid grid-cols-1 gap-3 md:grid-cols-12">
                 {linha.map((campo) => (
@@ -345,13 +349,13 @@ export function TelaRegistros({
                     key={campo.campoId}
                     campo={campo}
                     formulario={layout.id}
-                    valor={valores[campo.chave] ?? (campo.tipo === 'booleano' ? false : '')}
-                    erro={erros[campo.chave]}
-                    rotulo={rotulos[campo.chave]}
+                    valor={valorPorChave[campo.chave] ?? (campo.tipo === 'booleano' ? false : '')}
+                    erro={erroPorChave[campo.chave]}
+                    rotulo={rotuloPorChave[campo.chave]}
                     desabilitado={salvando}
                     aoAlterar={(valor, rotulo) => {
                       alterarValor(campo.chave, valor);
-                      if (campo.tipo === 'relacionamento') setRotulos((atuais) => ({ ...atuais, [campo.chave]: rotulo ?? '' }));
+                      if (campo.tipo === 'relacionamento') setRotuloPorChave((atual) => ({ ...atual, [campo.chave]: rotulo ?? '' }));
                     }}
                   />
                 ))}
@@ -388,72 +392,72 @@ export function TelaRegistros({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-semibold">Registros</h2>
           <div className="flex flex-wrap items-center gap-2">
-            {mostrarPendencias && formularioAtual && (
+            {mostrarPendencia && formularioAtual && (
               <Button
                 type="button"
-                variant={filtros.pendencias ? 'secondary' : 'outline'}
+                variant={filtro.pendencias ? 'secondary' : 'outline'}
                 size="sm"
-                aria-pressed={!!filtros.pendencias}
+                aria-pressed={!!filtro.pendencias}
                 disabled={consultando}
-                onClick={() => consultar({ filtros: filtros.pendencias ? filtrosPadrao() : filtrosDePendencias(formularioAtual) })}
+                onClick={() => consultar({ filtro: filtro.pendencias ? filtroPadrao() : filtroPendencia(formularioAtual) })}
                 title={
-                  filtros.pendencias
+                  filtro.pendencias
                     ? 'Voltar a ver os registros deste mês'
                     : `Ver só os registros, de qualquer período, em desacordo com as regras de "${layout?.nome}"`
                 }>
                 <TriangleAlertIcon className="text-amber-600 dark:text-amber-400" />
-                {totalPendencias ? `Precisam de alteração (${totalPendencias.toLocaleString('pt-BR')})` : 'Precisam de alteração'}
-                {filtros.pendencias && <XIcon />}
+                {totalPendencia ? `Precisam de alteração (${totalPendencia.toLocaleString('pt-BR')})` : 'Precisam de alteração'}
+                {filtro.pendencias && <XIcon />}
               </Button>
             )}
-            {dono && <FormatacaoColunas entidadeId={entidadeId} colunas={colunas} regras={regras} />}
+            {dono && <FormatacaoColunas entidadeId={entidadeId} lista_coluna={lista_coluna} lista_regra={lista_regra} />}
           </div>
         </div>
 
         <FiltrosRegistros
-          key={JSON.stringify(filtros)}
-          colunas={colunas}
-          aplicados={filtros}
-          rotulos={rotulosFiltro}
+          key={JSON.stringify(filtro)}
+          lista_coluna={lista_coluna}
+          aplicado={filtro}
+          rotuloPorId={rotuloPorId}
           aplicando={consultando}
-          aoAplicar={(novos) => consultar({ filtros: novos })}
+          aoAplicar={(novo) => consultar({ filtro: novo })}
         />
 
-        <AvisoLote lote={lote} carregados={registros.length} consultando={consultando} aoConsultar={consultar} />
+        <AvisoLote lote={lote} totalCarregado={lista_registro.length} consultando={consultando} aoConsultar={consultar} />
 
-        {registros.length ? (
+        {lista_registro.length ? (
           <TabelaRegistros
             // Nova consulta (filtros ou lote) volta à primeira página.
-            key={`${JSON.stringify(filtros)}|${lote.lote}|${lote.tudo}`}
+            key={`${JSON.stringify(filtro)}|${lote.lote}|${lote.tudo}`}
             entidadeId={entidadeId}
-            colunas={colunasDaTabela}
-            registros={registros}
-            regras={regras}
+            lista_coluna={lista_coluna_tabela}
+            lista_registro={lista_registro}
+            lista_regra={lista_regra}
             formulario={formularioAtual}
             selecionado={emEdicao?.id ?? null}
             aoSelecionar={mostrarFormulario ? editar : undefined}
             carregando={consultando}
-            filtros={filtros}
+            filtro={filtro}
             totalFiltrado={lote.total}
             podeExcluir={podeEditar}
             aoExcluirEmMassa={cancelarEdicao}
           />
         ) : (
           <div className="text-muted-foreground flex min-h-40 flex-col items-center justify-center gap-2 rounded-xl border border-dashed p-8 text-center text-sm">
-            {filtros.pendencias ? (
+            {filtro.pendencias ? (
               <>
                 <p className="text-foreground font-medium">
-                  Nenhum registro precisa de alteração{(filtros.periodo || filtros.condicoes.length > 0) && ' com estes filtros'}
+                  Nenhum registro precisa de alteração{(filtro.periodo || filtro.condicoes.length > 0) && ' com estes filtros'}
                 </p>
-                <Button variant="outline" size="sm" onClick={() => consultar({ filtros: filtrosPadrao() })} disabled={consultando}>
+                <Button variant="outline" size="sm" onClick={() => consultar({ filtro: filtroPadrao() })} disabled={consultando}>
                   Voltar aos registros
                 </Button>
               </>
             ) : lote.totalEntidade ? (
               <>
                 <p className="text-foreground font-medium">Nenhum registro encontrado com estes filtros</p>
-                {filtros.periodo && (
-                  <Button variant="outline" size="sm" onClick={() => consultar({ filtros: { ...filtros, periodo: null } })} disabled={consultando}>
+                {filtro.periodo && (
+                  <Button variant="outline" size="sm" onClick={() => consultar({ filtro: { ...filtro, periodo: null } })} disabled={consultando}>
                     Ver todo o período
                   </Button>
                 )}
@@ -567,7 +571,7 @@ function CampoEntrada({
   }
 
   return (
-    <div className={cn('grid min-w-0 content-start gap-1.5', CLASSES_LARGURA[campo.largura])}>
+    <div className={cn('grid min-w-0 content-start gap-1.5', CLASSE_LARGURA[campo.largura])}>
       <Label htmlFor={id} className="leading-snug wrap-break-word">
         <span>
           {campo.rotulo}
@@ -590,12 +594,12 @@ function CampoEntrada({
  */
 function AvisoLote({
   lote,
-  carregados,
+  totalCarregado,
   consultando,
   aoConsultar,
 }: {
   lote: InfoLote;
-  carregados: number;
+  totalCarregado: number;
   consultando: boolean;
   aoConsultar: (mudanca: { lote?: number; tudo?: boolean }) => void;
 }) {
@@ -615,21 +619,21 @@ function AvisoLote({
       </div>
     );
 
-  if (lote.totalLotes <= 1) return null;
+  if (lote.totalLote <= 1) return null;
 
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-sm">
       <DatabaseIcon className="text-muted-foreground size-4 shrink-0" />
       <span>
-        Lote {lote.lote} de {lote.totalLotes}: {carregados.toLocaleString('pt-BR')} de {lote.total.toLocaleString('pt-BR')} registros (até ~1 MB por carga, os
-        mais recentes primeiro).
+        Lote {lote.lote} de {lote.totalLote}: {totalCarregado.toLocaleString('pt-BR')} de {lote.total.toLocaleString('pt-BR')} registros (até ~1 MB por carga,
+        os mais recentes primeiro).
       </span>
       <div className="ml-auto flex flex-wrap items-center gap-1">
         <Button variant="outline" size="sm" onClick={() => aoConsultar({ lote: lote.lote - 1 })} disabled={consultando || lote.lote <= 1}>
           <ChevronLeftIcon />
           Mais recentes
         </Button>
-        <Button variant="outline" size="sm" onClick={() => aoConsultar({ lote: lote.lote + 1 })} disabled={consultando || lote.lote >= lote.totalLotes}>
+        <Button variant="outline" size="sm" onClick={() => aoConsultar({ lote: lote.lote + 1 })} disabled={consultando || lote.lote >= lote.totalLote}>
           Mais antigos
           <ChevronRightIcon />
         </Button>

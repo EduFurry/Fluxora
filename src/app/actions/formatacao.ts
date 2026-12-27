@@ -1,11 +1,11 @@
 'use server';
 
-import { papelNaEntidade } from '@/lib/acesso';
-import { verifySession } from '@/lib/dal';
-import { conflitoDeConcorrencia, emTransacao, ErroIntegridade, MENSAGEM_CONFLITO, travarEntidade } from '@/lib/integridade';
-import { camposDaEntidade } from '@/lib/registros';
+import { papelEntidade } from '@/lib/acesso';
+import { verificarSessao } from '@/lib/dal';
+import { conflitoConcorrencia, emTransacao, ErroIntegridade, MENSAGEM_CONFLITO, travarEntidade } from '@/lib/integridade';
+import { listarCampo } from '@/lib/registros';
 import { parseId } from '@/lib/schemas/comum';
-import { normalizarRegra, regrasFormatacaoSchema } from '@/lib/schemas/formatacao';
+import { listaRegraSchema, normalizarRegra } from '@/lib/schemas/formatacao';
 import { revalidatePath } from 'next/cache';
 
 export type ResultadoFormatacao = { erro: string } | { ok: true };
@@ -17,17 +17,17 @@ const SEM_PERMISSAO = 'Só o dono da entidade altera a formatação das colunas.
  * valem para todos que veem os registros. Cada regra precisa apontar para um campo visível
  * e ter valores compatíveis com o tipo dele.
  */
-export async function salvarFormatacao(entidadeIdTexto: unknown, regras: unknown): Promise<ResultadoFormatacao> {
-  const usuario = await verifySession();
+export async function salvarFormatacao(entidadeIdTexto: unknown, entrada: unknown): Promise<ResultadoFormatacao> {
+  const usuario = await verificarSessao();
 
   if (!usuario) return { erro: 'Sua sessão expirou. Entre novamente.' };
 
   const entidadeId = parseId(entidadeIdTexto);
-  const acesso = entidadeId ? await papelNaEntidade(entidadeId, usuario.id) : null;
+  const acesso = entidadeId ? await papelEntidade(entidadeId, usuario.id) : null;
 
   if (!entidadeId || acesso?.papel !== 'dono') return { erro: SEM_PERMISSAO };
 
-  const resultado = regrasFormatacaoSchema.safeParse(regras);
+  const resultado = listaRegraSchema.safeParse(entrada);
 
   if (!resultado.success) return { erro: resultado.error.issues[0]?.message ?? 'Regras inválidas.' };
 
@@ -36,8 +36,8 @@ export async function salvarFormatacao(entidadeIdTexto: unknown, regras: unknown
       // Trava compartilhada, como as gravações de layout: espera mudanças de estrutura em andamento.
       if (!(await travarEntidade(tx, entidadeId, 'compartilhada'))) throw new ErroIntegridade(SEM_PERMISSAO);
 
-      const campoPorChave = new Map((await camposDaEntidade(entidadeId, tx)).map((campo) => [campo.chave, campo]));
-      const dados = resultado.data.map((bruta, ordem) => {
+      const campoPorChave = new Map((await listarCampo(entidadeId, tx)).map((campo) => [campo.chave, campo]));
+      const lista_regra = resultado.data.map((bruta, ordem) => {
         const campo = campoPorChave.get(bruta.chave);
 
         if (!campo) throw new ErroIntegridade('Uma das colunas não existe mais. Recarregue a página.');
@@ -51,13 +51,13 @@ export async function salvarFormatacao(entidadeIdTexto: unknown, regras: unknown
         return { Campo_entidade_id: campo.id, operador, valor: valor ?? null, valor2: valor2 ?? null, cor, negrito, ordem };
       });
 
-      await tx.regras_formatacao.deleteMany({ where: { campos_entidade: { Entidade_id: entidadeId } } });
-      if (dados.length) await tx.regras_formatacao.createMany({ data: dados });
+      await tx.regra_formatacao.deleteMany({ where: { campo_entidade: { Entidade_id: entidadeId } } });
+      if (lista_regra.length) await tx.regra_formatacao.createMany({ data: lista_regra });
     });
   } catch (erro) {
     if (erro instanceof ErroIntegridade) return { erro: erro.message };
 
-    return { erro: conflitoDeConcorrencia(erro) ? MENSAGEM_CONFLITO : 'Não foi possível salvar a formatação. Tente novamente.' };
+    return { erro: conflitoConcorrencia(erro) ? MENSAGEM_CONFLITO : 'Não foi possível salvar a formatação. Tente novamente.' };
   }
 
   revalidatePath(`/dashboard/areas/${acesso.areaId}/entidades/${entidadeId}`);

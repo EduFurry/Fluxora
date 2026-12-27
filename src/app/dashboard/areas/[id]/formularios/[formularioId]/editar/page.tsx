@@ -1,8 +1,8 @@
 import { ConstrutorFormulario } from '@/components/formularios/construtor-formulario';
 import { PageHeader } from '@/components/page-header';
-import { papelNaArea } from '@/lib/acesso';
-import { requireSession } from '@/lib/dal';
-import { entidadesParaConstrutor, formularioParaConstrutor } from '@/lib/formularios';
+import { papelArea } from '@/lib/acesso';
+import { exigirSessao } from '@/lib/dal';
+import { formularioConstrutor, listarEntidadeConstrutor } from '@/lib/formularios';
 import { prisma } from '@/lib/prisma';
 import { parseId } from '@/lib/schemas/comum';
 import { notFound } from 'next/navigation';
@@ -10,7 +10,7 @@ import { notFound } from 'next/navigation';
 type Props = { params: Promise<{ id: string; formularioId: string }> };
 
 export default async function Page({ params }: Props) {
-  const usuario = await requireSession();
+  const usuario = await exigirSessao();
   const { id, formularioId } = await params;
   const areaId = parseId(id);
   const idFormulario = parseId(formularioId);
@@ -18,12 +18,12 @@ export default async function Page({ params }: Props) {
   if (!areaId || !idFormulario) notFound();
 
   // Só o dono altera a estrutura da área.
-  if ((await papelNaArea(areaId, usuario.id)) !== 'dono') notFound();
+  if ((await papelArea(areaId, usuario.id)) !== 'dono') notFound();
 
-  const [area, entidades, formulario] = await Promise.all([
-    prisma.espacos_trabalho.findUniqueOrThrow({ where: { id: areaId }, select: { nome: true } }),
-    entidadesParaConstrutor(areaId),
-    formularioParaConstrutor(idFormulario, areaId),
+  const [area, lista_entidade, formulario] = await Promise.all([
+    prisma.espaco_trabalho.findUniqueOrThrow({ where: { id: areaId }, select: { nome: true } }),
+    listarEntidadeConstrutor(areaId),
+    formularioConstrutor(idFormulario, areaId),
   ]);
 
   if (!formulario) notFound();
@@ -44,7 +44,7 @@ export default async function Page({ params }: Props) {
           <p className="text-muted-foreground text-sm">Mude a disposição, os rótulos e as regras dos campos. Os registros já salvos não são afetados.</p>
         </div>
 
-        <ConstrutorFormulario areaId={areaId.toString()} entidades={entidades} formulario={formulario} />
+        <ConstrutorFormulario areaId={areaId.toString()} lista_entidade={lista_entidade} formulario={formulario} />
       </div>
     </>
   );

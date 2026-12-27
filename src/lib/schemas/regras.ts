@@ -6,7 +6,7 @@ import { z } from 'zod';
 
 /**
  * Regras de preenchimento de um campo no formulário ("deve ser maior que 0", "deve ser até
- * hoje") e o seu valor padrão. Ficam em `campos_formulario.configuracao`.
+ * hoje") e o seu valor padrão. Ficam em `campo_formulario.configuracao`.
  *
  * - A regra descreve o que o valor DEVE cumprir; todas precisam ser cumpridas.
  * - Num campo de objeto (relacionamento) a regra olha um atributo do registro escolhido.
@@ -14,7 +14,7 @@ import { z } from 'zod';
  * - Datas podem ser relativas: `hoje`, `hoje+2`, `hoje-30`. Data e hora são comparadas pelo dia.
  */
 
-export const OPERADORES_REGRA = [
+export const LISTA_OPERADOR_REGRA = [
   'maior_igual',
   'maior',
   'menor_igual',
@@ -31,16 +31,16 @@ export const OPERADORES_REGRA = [
   'nao',
 ] as const;
 
-export type OperadorRegra = (typeof OPERADORES_REGRA)[number];
+export type OperadorRegra = (typeof LISTA_OPERADOR_REGRA)[number];
 
-const COMPARACOES: OperadorRegra[] = ['maior_igual', 'maior', 'menor_igual', 'menor', 'igual', 'diferente', 'entre'];
+const LISTA_COMPARACAO: OperadorRegra[] = ['maior_igual', 'maior', 'menor_igual', 'menor', 'igual', 'diferente', 'entre'];
 
-export const OPERADORES_REGRA_POR_TIPO: Record<TipoCampo, OperadorRegra[]> = {
-  numero: COMPARACOES,
-  moeda: COMPARACOES,
-  percentual: COMPARACOES,
-  data: COMPARACOES,
-  data_hora: COMPARACOES,
+export const OPERADOR_REGRA_POR_TIPO: Record<TipoCampo, OperadorRegra[]> = {
+  numero: LISTA_COMPARACAO,
+  moeda: LISTA_COMPARACAO,
+  percentual: LISTA_COMPARACAO,
+  data: LISTA_COMPARACAO,
+  data_hora: LISTA_COMPARACAO,
   texto: ['contem', 'nao_contem', 'comeca_com', 'igual', 'diferente', 'tamanho_minimo', 'tamanho_maximo'],
   texto_longo: ['contem', 'nao_contem', 'tamanho_minimo', 'tamanho_maximo'],
   booleano: ['sim', 'nao'],
@@ -48,7 +48,7 @@ export const OPERADORES_REGRA_POR_TIPO: Record<TipoCampo, OperadorRegra[]> = {
   relacionamento: [],
 };
 
-const ROTULOS: Record<OperadorRegra, string> = {
+const ROTULO: Record<OperadorRegra, string> = {
   maior_igual: 'deve ser maior ou igual a',
   maior: 'deve ser maior que',
   menor_igual: 'deve ser menor ou igual a',
@@ -65,28 +65,28 @@ const ROTULOS: Record<OperadorRegra, string> = {
   nao: 'deve ser Não',
 };
 
-const ROTULOS_DATA: Partial<Record<OperadorRegra, string>> = {
+const ROTULO_DATA: Partial<Record<OperadorRegra, string>> = {
   maior_igual: 'deve ser a partir de',
   maior: 'deve ser depois de',
   menor_igual: 'deve ser até',
   menor: 'deve ser antes de',
 };
 
-export const rotuloDoOperador = (operador: OperadorRegra, tipo: TipoCampo) => (ehData(tipo) && ROTULOS_DATA[operador]) || ROTULOS[operador];
+export const rotuloOperador = (operador: OperadorRegra, tipo: TipoCampo) => (ehData(tipo) && ROTULO_DATA[operador]) || ROTULO[operador];
 
 export const ehTamanho = (operador: OperadorRegra) => operador === 'tamanho_minimo' || operador === 'tamanho_maximo';
 
 /** Quantos valores a regra pede: 0, 1 ou 2 ("entre"). */
-export const valoresDaRegra = (operador: OperadorRegra) => (operador === 'entre' ? 2 : operador === 'sim' || operador === 'nao' ? 0 : 1);
+export const totalValorRegra = (operador: OperadorRegra) => (operador === 'entre' ? 2 : operador === 'sim' || operador === 'nao' ? 0 : 1);
 
-export const MAXIMO_REGRAS_CAMPO = 20;
+export const MAXIMO_REGRA_CAMPO = 20;
 
 const valorSchema = z.string().trim().max(255, 'Valor de regra muito longo (máx. 255).').nullish();
 
 export const regraValorSchema = z.object({
   /** Só em campos de objeto: chave do atributo (campo da entidade de destino) conferido. */
   atributo: z.string().max(36).nullish(),
-  operador: z.enum(OPERADORES_REGRA, 'Regra inválida.'),
+  operador: z.enum(LISTA_OPERADOR_REGRA, 'Regra inválida.'),
   valor: valorSchema,
   valor2: valorSchema,
 });
@@ -96,34 +96,34 @@ export type RegraValor = z.infer<typeof regraValorSchema>;
 export const configFormularioSchema = z.object({
   /** Texto normalizado: número com ponto, data, `hoje+N`, `agora`, `true`. `null` = sem padrão. */
   padrao: z.string().trim().max(500, 'Valor padrão muito longo (máx. 500 caracteres).').nullish(),
-  regras: z.array(regraValorSchema).max(MAXIMO_REGRAS_CAMPO, `Máximo de ${MAXIMO_REGRAS_CAMPO} regras por campo.`).default([]),
+  regras: z.array(regraValorSchema).max(MAXIMO_REGRA_CAMPO, `Máximo de ${MAXIMO_REGRA_CAMPO} regras por campo.`).default([]),
 });
 
-export type ConfigFormulario = { padrao: string | null; regras: RegraValor[] };
+export type ConfigFormulario = { padrao: string | null; lista_regra: RegraValor[] };
 
 /** Atributo de um objeto que pode ser usado nas regras: campo simples da entidade de destino. */
 export type Atributo = { chave: string; nome: string; tipo: TipoCampo; formato: FormatoCampo };
 
 /** O que se sabe de um campo para conferir e descrever as suas regras. */
-export type CampoComRegras = { rotulo: string; tipo: TipoCampo; formato: FormatoCampo; regras: RegraValor[]; atributos: Atributo[] };
+export type CampoComRegra = { rotulo: string; tipo: TipoCampo; formato: FormatoCampo; lista_regra: RegraValor[]; lista_atributo: Atributo[] };
 
-type DefinicaoCampo = { nome: string; tipo: TipoCampo; formato: FormatoCampo; atributos: Atributo[] };
+type DefinicaoCampo = { nome: string; tipo: TipoCampo; formato: FormatoCampo; lista_atributo: Atributo[] };
 
 const DATA_RELATIVA = /^hoje([+-]\d{1,4})?$/;
 
-const ehDataDeRegra = (valor: string) => DATA_RELATIVA.test(valor) || dataValida(valor);
+const ehDataRegra = (valor: string) => DATA_RELATIVA.test(valor) || dataValida(valor);
 
 /** Tipo do valor que a regra confere (o do atributo, nos objetos); `null` se a regra não vale mais. */
-function alvoDaRegra(regra: RegraValor, campo: Pick<DefinicaoCampo, 'tipo' | 'formato' | 'atributos'>) {
-  const alvo = campo.tipo === 'relacionamento' ? campo.atributos.find((atributo) => atributo.chave === regra.atributo) : campo;
+function alvoRegra(regra: RegraValor, campo: Pick<DefinicaoCampo, 'tipo' | 'formato' | 'lista_atributo'>) {
+  const alvo = campo.tipo === 'relacionamento' ? campo.lista_atributo.find((atributo) => atributo.chave === regra.atributo) : campo;
 
-  return alvo && OPERADORES_REGRA_POR_TIPO[alvo.tipo].includes(regra.operador) ? alvo : null;
+  return alvo && OPERADOR_REGRA_POR_TIPO[alvo.tipo].includes(regra.operador) ? alvo : null;
 }
 
 function normalizarValor(bruto: string, operador: OperadorRegra, tipo: TipoCampo): string | null {
   if (ehTamanho(operador)) return /^\d{1,5}$/.test(bruto) ? String(Number(bruto)) : null;
   if (ehNumerico(tipo)) return lerNumero(bruto, tipo)?.toString() ?? null;
-  if (ehData(tipo)) return ehDataDeRegra(bruto) ? bruto : null;
+  if (ehData(tipo)) return ehDataRegra(bruto) ? bruto : null;
 
   return bruto;
 }
@@ -133,7 +133,7 @@ function normalizarPadrao(bruto: string, tipo: TipoCampo): string | null {
 
   switch (tipo) {
     case 'data':
-      return ehDataDeRegra(bruto) ? bruto : null;
+      return ehDataRegra(bruto) ? bruto : null;
     case 'data_hora':
       return bruto === 'agora' || dataHoraValida(bruto) ? bruto : null;
     case 'booleano':
@@ -153,29 +153,29 @@ function normalizarPadrao(bruto: string, tipo: TipoCampo): string | null {
  * O valor padrão precisa cumprir as próprias regras.
  */
 export function normalizarConfig(campo: DefinicaoCampo, entrada: z.infer<typeof configFormularioSchema>): { config: ConfigFormulario } | { erro: string } {
-  const regras: RegraValor[] = [];
+  const lista_regra: RegraValor[] = [];
 
   for (const regra of entrada.regras) {
-    const alvo = alvoDaRegra(regra, campo);
+    const alvo = alvoRegra(regra, campo);
 
     if (!alvo) return { erro: `Uma das regras de "${campo.nome}" não vale para este campo. Confira o atributo e a condição.` };
 
-    const brutos = [regra.valor, regra.valor2].slice(0, valoresDaRegra(regra.operador)).map((valor) => valor?.trim() ?? '');
-    const valores = brutos.map((bruto) => (bruto ? normalizarValor(bruto, regra.operador, alvo.tipo) : null));
+    const lista_bruto = [regra.valor, regra.valor2].slice(0, totalValorRegra(regra.operador)).map((valor) => valor?.trim() ?? '');
+    const lista_valor = lista_bruto.map((bruto) => (bruto ? normalizarValor(bruto, regra.operador, alvo.tipo) : null));
 
-    if (valores.includes(null)) return { erro: `Confira os valores da regra de "${campo.nome}": ${rotuloDoOperador(regra.operador, alvo.tipo)}...` };
+    if (lista_valor.includes(null)) return { erro: `Confira os valores da regra de "${campo.nome}": ${rotuloOperador(regra.operador, alvo.tipo)}...` };
 
-    regras.push({
+    lista_regra.push({
       atributo: campo.tipo === 'relacionamento' ? regra.atributo : null,
       operador: regra.operador,
-      valor: valores[0] ?? null,
-      valor2: valores[1] ?? null,
+      valor: lista_valor[0] ?? null,
+      valor2: lista_valor[1] ?? null,
     });
   }
 
   const bruto = entrada.padrao?.trim();
 
-  if (!bruto) return { config: { padrao: null, regras } };
+  if (!bruto) return { config: { padrao: null, lista_regra } };
 
   const padrao = normalizarPadrao(bruto, campo.tipo);
 
@@ -183,28 +183,28 @@ export function normalizarConfig(campo: DefinicaoCampo, entrada: z.infer<typeof 
 
   const dia = hoje();
   const valor = ehNumerico(campo.tipo) ? Number(padrao) : campo.tipo === 'booleano' ? true : ehData(campo.tipo) ? resolverData(padrao, dia) : padrao;
-  const problema = problemaDoValor({ ...campo, rotulo: campo.nome, regras }, valor, [dia]);
+  const problema = problemaValor({ ...campo, rotulo: campo.nome, lista_regra }, valor, [dia]);
 
-  return problema ? { erro: `O valor padrão não cumpre a regra: ${problema}` } : { config: { padrao, regras } };
+  return problema ? { erro: `O valor padrão não cumpre a regra: ${problema}` } : { config: { padrao, lista_regra } };
 }
 
 /**
  * Lê a configuração guardada. Regras que deixaram de valer (atributo excluído na entidade do
  * objeto, por exemplo) são ignoradas, sem erro.
  */
-export function lerConfig(texto: string | null, campo: Pick<DefinicaoCampo, 'tipo' | 'formato' | 'atributos'>): ConfigFormulario {
+export function lerConfig(texto: string | null, campo: Pick<DefinicaoCampo, 'tipo' | 'formato' | 'lista_atributo'>): ConfigFormulario {
   try {
-    const { padrao, regras } = configFormularioSchema.parse(JSON.parse(texto ?? '{}'));
+    const { padrao, regras: lista_regra } = configFormularioSchema.parse(JSON.parse(texto ?? '{}'));
 
-    return { padrao: padrao ?? null, regras: regras.filter((regra) => alvoDaRegra(regra, campo)) };
+    return { padrao: padrao ?? null, lista_regra: lista_regra.filter((regra) => alvoRegra(regra, campo)) };
   } catch {
-    return { padrao: null, regras: [] };
+    return { padrao: null, lista_regra: [] };
   }
 }
 
 /** Regra guardada → valores como se digitam na tela (números com vírgula). */
-export function regraParaTela(regra: RegraValor, campo: Pick<DefinicaoCampo, 'tipo' | 'formato' | 'atributos'>): RegraValor {
-  const alvo = alvoDaRegra(regra, campo);
+export function regraParaTela(regra: RegraValor, campo: Pick<DefinicaoCampo, 'tipo' | 'formato' | 'lista_atributo'>): RegraValor {
+  const alvo = alvoRegra(regra, campo);
 
   if (!alvo || !ehNumerico(alvo.tipo)) return regra;
 
@@ -251,9 +251,9 @@ export function descreverRegra(regra: RegraValor, tipo: TipoCampo, formato: Form
 
     return ehData(tipo) ? descreverData(valor) : `"${valor}"`;
   };
-  const valores = [regra.valor, regra.valor2].slice(0, valoresDaRegra(regra.operador)).map(descrever);
+  const lista_valor = [regra.valor, regra.valor2].slice(0, totalValorRegra(regra.operador)).map(descrever);
 
-  return [rotuloDoOperador(regra.operador, tipo), valores.join(' e ')].filter(Boolean).join(' ');
+  return [rotuloOperador(regra.operador, tipo), lista_valor.join(' e ')].filter(Boolean).join(' ');
 }
 
 function comparar<T extends number | string>(operador: OperadorRegra, valor: T, a: T, b: T) {
@@ -307,18 +307,18 @@ export const estaVazio = (valor: unknown) => valor === null || valor === undefin
 /**
  * Primeira regra que o valor não cumpre, como mensagem; `null` se está tudo certo.
  *
- * @param dias   Datas aceitas como "hoje". Num valor já salvo entram também os dias em que o
+ * @param lista_dia Datas aceitas como "hoje". Num valor já salvo entram também os dias em que o
  *               registro foi cadastrado e alterado: o que era válido ao salvar ("entrega a
  *               partir de hoje") não vira problema só porque o tempo passou.
  * @param objeto Valores do registro escolhido, nos campos de objeto. Sem ele, as regras do
  *               objeto não são conferidas aqui (o servidor sempre confere).
  */
-export function problemaDoValor(campo: CampoComRegras, valor: unknown, dias: string[], objeto?: Record<string, unknown>): string | null {
+export function problemaValor(campo: CampoComRegra, valor: unknown, lista_dia: string[], objeto?: Record<string, unknown>): string | null {
   if (campo.tipo === 'relacionamento') {
     if (estaVazio(valor) || !objeto) return null;
 
-    for (const regra of campo.regras) {
-      const atributo = campo.atributos.find((item) => item.chave === regra.atributo);
+    for (const regra of campo.lista_regra) {
+      const atributo = campo.lista_atributo.find((item) => item.chave === regra.atributo);
 
       if (!atributo) continue;
 
@@ -326,7 +326,7 @@ export function problemaDoValor(campo: CampoComRegras, valor: unknown, dias: str
       // Sim/Não sem valor é "Não" (atributo criado depois do registro).
       const vazio = estaVazio(atual) && atributo.tipo !== 'booleano';
 
-      if (vazio || !dias.some((dia) => cumpreRegra(regra, atributo.tipo, atual, dia))) {
+      if (vazio || !lista_dia.some((dia) => cumpreRegra(regra, atributo.tipo, atual, dia))) {
         const valorAtual = vazio ? 'está vazio' : `atual: ${formatarValor(atributo.tipo, atual, atributo.formato)}`;
 
         return `"${campo.rotulo}" não pode ser usado: "${atributo.nome}" ${descreverRegra(regra, atributo.tipo, atributo.formato)} (${valorAtual}).`;
@@ -338,7 +338,7 @@ export function problemaDoValor(campo: CampoComRegras, valor: unknown, dias: str
 
   if (estaVazio(valor) && campo.tipo !== 'booleano') return null;
 
-  const quebrada = campo.regras.find((regra) => !dias.some((dia) => cumpreRegra(regra, campo.tipo, valor, dia)));
+  const quebrada = campo.lista_regra.find((regra) => !lista_dia.some((dia) => cumpreRegra(regra, campo.tipo, valor, dia)));
 
   return quebrada ? `"${campo.rotulo}" ${descreverRegra(quebrada, campo.tipo, campo.formato)}.` : null;
 }

@@ -2,32 +2,24 @@
 
 import type { Prisma } from '@/../prisma/prisma/client';
 import type { EstadoAcao } from '@/app/actions/areas';
-import { papelNaArea, papelNaEntidade } from '@/lib/acesso';
-import { verifySession } from '@/lib/dal';
-import { apagarIndices, type CampoIndexavel, refazerIndices } from '@/lib/indices';
+import { papelArea, papelEntidade } from '@/lib/acesso';
+import { verificarSessao } from '@/lib/dal';
+import { apagarIndice, type CampoIndexavel, refazerIndice } from '@/lib/indices';
 import {
-  camposComValores,
-  camposQueApontamPara,
-  conflitoDeConcorrencia,
-  descreverReferencias,
+  conflitoConcorrencia,
+  descreverReferencia,
   emTransacao,
   ErroIntegridade,
+  listarCampoPreenchido,
+  listarCampoReferencia,
+  listarReferenciaEntidade,
   MENSAGEM_CONFLITO,
-  referenciasExternasAEntidade,
   travarEntidade,
   violouChaveEstrangeira,
 } from '@/lib/integridade';
 import { prisma } from '@/lib/prisma';
 import { parseId } from '@/lib/schemas/comum';
-import {
-  aceitaIndice,
-  edicaoEntidadeSchema,
-  ehNumerico,
-  type FormatoCampo,
-  novaEntidadeSchema,
-  type TipoCampo,
-  tiposCompativeis,
-} from '@/lib/schemas/entidades';
+import { aceitaIndice, edicaoEntidadeSchema, ehNumerico, type FormatoCampo, novaEntidadeSchema, type TipoCampo, tipoCompativel } from '@/lib/schemas/entidades';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { randomUUID } from 'node:crypto';
@@ -38,10 +30,10 @@ const TEMPO_LIMITE = { tempoLimite: 120_000 };
 const TELA_DESATUALIZADA = 'A entidade foi alterada em outra tela. Recarregue a página e tente de novo.';
 
 /** Formato de exibição para gravar em `configuracao`: só os tipos numéricos têm. */
-const configuracaoDoCampo = ({ tipo, formato }: { tipo: TipoCampo; formato: FormatoCampo }) => (ehNumerico(tipo) ? JSON.stringify(formato) : null);
+const configuracaoCampo = ({ tipo, formato }: { tipo: TipoCampo; formato: FormatoCampo }) => (ehNumerico(tipo) ? JSON.stringify(formato) : null);
 
 /** Unicidade e índice, descartados nos tipos que não os aceitam. */
-const indicesDoCampo = ({ tipo, unico, indexado }: { tipo: TipoCampo; unico: boolean; indexado: boolean }) => ({
+const indiceCampo = ({ tipo, unico, indexado }: { tipo: TipoCampo; unico: boolean; indexado: boolean }) => ({
   unico: unico && aceitaIndice(tipo),
   indexado: indexado && aceitaIndice(tipo),
 });
@@ -53,17 +45,20 @@ type CampoInformado = { tipo: string; Entidade_destino_id?: string | null };
  *
  * @returns Os destinos convertidos (na ordem dos campos; `null` nos campos simples), ou `null` se algum for inválido.
  */
-async function validarDestinos(campos: CampoInformado[], donoId: bigint, db: Prisma.TransactionClient | typeof prisma = prisma) {
-  const destinos = campos.map((campo) => (campo.tipo === 'relacionamento' ? parseId(campo.Entidade_destino_id) : null));
+async function validarDestino(lista_campo: CampoInformado[], donoId: bigint, db: Prisma.TransactionClient | typeof prisma = prisma) {
+  const lista_destino = lista_campo.map((campo) => (campo.tipo === 'relacionamento' ? parseId(campo.Entidade_destino_id) : null));
 
-  if (destinos.some((destino, i) => campos[i].tipo === 'relacionamento' && !destino)) return null;
+  if (lista_destino.some((destino, i) => lista_campo[i].tipo === 'relacionamento' && !destino)) return null;
 
-  const unicos = [...new Set(destinos.filter((destino) => destino !== null))];
+  const lista_id_unico = [...new Set(lista_destino.filter((destino) => destino !== null))];
 
-  if (unicos.length && (await db.entidades.count({ where: { id: { in: unicos }, espacos_trabalho: { Usuario_criador_id: donoId } } })) !== unicos.length)
+  if (
+    lista_id_unico.length &&
+    (await db.entidade.count({ where: { id: { in: lista_id_unico }, espaco_trabalho: { Usuario_criador_id: donoId } } })) !== lista_id_unico.length
+  )
     return null;
 
-  return destinos;
+  return lista_destino;
 }
 
 /**
@@ -76,7 +71,7 @@ async function validarDestinos(campos: CampoInformado[], donoId: bigint, db: Pri
  * - campos de relacionamento só podem apontar para entidades de áreas do mesmo dono.
  */
 export async function criarEntidade(dados: unknown): Promise<EstadoAcao> {
-  const usuario = await verifySession();
+  const usuario = await verificarSessao();
 
   if (!usuario) return { erro: 'Sua sessão expirou. Entre novamente.' };
 
@@ -84,35 +79,35 @@ export async function criarEntidade(dados: unknown): Promise<EstadoAcao> {
 
   if (!resultado.success) return { erro: resultado.error.issues[0]?.message ?? 'Dados inválidos.' };
 
-  const { nome, descricao, campos } = resultado.data;
+  const { nome, descricao, lista_campo } = resultado.data;
   const areaId = parseId(resultado.data.Espaco_trabalho_id);
 
-  if (!areaId || (await papelNaArea(areaId, usuario.id)) !== 'dono') return { erro: 'Você não tem permissão para criar entidades nesta área.' };
+  if (!areaId || (await papelArea(areaId, usuario.id)) !== 'dono') return { erro: 'Você não tem permissão para criar entidades nesta área.' };
 
-  const destinos = await validarDestinos(campos, usuario.id);
+  const lista_destino = await validarDestino(lista_campo, usuario.id);
 
-  if (!destinos) return { erro: 'Uma das entidades relacionadas não existe ou não pertence a você.' };
+  if (!lista_destino) return { erro: 'Uma das entidades relacionadas não existe ou não pertence a você.' };
 
-  const existente = await prisma.entidades.findFirst({ where: { Espaco_trabalho_id: areaId, nome }, select: { id: true } });
+  const existente = await prisma.entidade.findFirst({ where: { Espaco_trabalho_id: areaId, nome }, select: { id: true } });
 
   if (existente) return { erro: `Já existe uma entidade chamada "${nome}" nesta área.` };
 
   try {
-    await prisma.entidades.create({
+    await prisma.entidade.create({
       data: {
         Espaco_trabalho_id: areaId,
         nome,
         descricao,
         Usuario_criador_id: usuario.id,
-        campos: {
-          create: campos.map((campo, ordem) => ({
+        lista_campo: {
+          create: lista_campo.map((campo, ordem) => ({
             nome: campo.nome,
             chave: randomUUID(),
             tipo: campo.tipo,
             obrigatorio: campo.obrigatorio,
-            ...indicesDoCampo(campo),
-            configuracao: configuracaoDoCampo(campo),
-            Entidade_destino_id: destinos[ordem],
+            ...indiceCampo(campo),
+            configuracao: configuracaoCampo(campo),
+            Entidade_destino_id: lista_destino[ordem],
             ordem,
           })),
         },
@@ -127,20 +122,20 @@ export async function criarEntidade(dados: unknown): Promise<EstadoAcao> {
 }
 
 /** Acrescenta campos que passaram a ser obrigatórios ao fim dos formulários que ainda não os têm (uma linha inteira cada). */
-async function incluirNosFormularios(tx: Prisma.TransactionClient, entidadeId: bigint, camposIds: bigint[]) {
-  const formularios = await tx.formularios.findMany({
+async function incluirCampoFormulario(tx: Prisma.TransactionClient, entidadeId: bigint, lista_id_campo: bigint[]) {
+  const lista_formulario = await tx.formulario.findMany({
     where: { Entidade_id: entidadeId },
-    select: { id: true, campos_formulario: { select: { Campo_entidade_id: true, linha: true } } },
+    select: { id: true, lista_campo: { select: { Campo_entidade_id: true, linha: true } } },
   });
 
-  for (const formulario of formularios) {
-    const presentes = new Set(formulario.campos_formulario.map((item) => item.Campo_entidade_id));
-    const faltando = camposIds.filter((id) => !presentes.has(id));
-    let linha = Math.max(-1, ...formulario.campos_formulario.map((item) => item.linha)) + 1;
+  for (const formulario of lista_formulario) {
+    const lista_id_presente = new Set(formulario.lista_campo.map((item) => item.Campo_entidade_id));
+    const lista_id_faltante = lista_id_campo.filter((id) => !lista_id_presente.has(id));
+    let linha = Math.max(-1, ...formulario.lista_campo.map((item) => item.linha)) + 1;
 
-    if (faltando.length)
-      await tx.campos_formulario.createMany({
-        data: faltando.map((campoId) => ({ Formulario_id: formulario.id, Campo_entidade_id: campoId, linha: linha++, ordem: 0, largura: 12 })),
+    if (lista_id_faltante.length)
+      await tx.campo_formulario.createMany({
+        data: lista_id_faltante.map((campoId) => ({ Formulario_id: formulario.id, Campo_entidade_id: campoId, linha: linha++, ordem: 0, largura: 12 })),
       });
   }
 }
@@ -160,113 +155,120 @@ async function incluirNosFormularios(tx: Prisma.TransactionClient, entidadeId: b
  * registro acontece no meio da mudança.
  */
 export async function editarEntidade(entidadeIdTexto: unknown, dados: unknown): Promise<EstadoAcao> {
-  const usuario = await verifySession();
+  const usuario = await verificarSessao();
 
   if (!usuario) return { erro: 'Sua sessão expirou. Entre novamente.' };
 
   const entidadeId = parseId(entidadeIdTexto);
   const resultado = edicaoEntidadeSchema.safeParse(dados);
-  const acesso = entidadeId ? await papelNaEntidade(entidadeId, usuario.id) : null;
+  const acesso = entidadeId ? await papelEntidade(entidadeId, usuario.id) : null;
 
   if (!entidadeId || acesso?.papel !== 'dono') return { erro: SEM_PERMISSAO };
   if (!resultado.success) return { erro: resultado.error.issues[0]?.message ?? 'Dados inválidos.' };
 
-  const { nome, descricao, campos, excluir } = resultado.data;
+  const { nome, descricao, lista_campo, lista_excluir } = resultado.data;
 
   try {
     await emTransacao(async (tx) => {
       if (!(await travarEntidade(tx, entidadeId, 'exclusiva'))) throw new ErroIntegridade(SEM_PERMISSAO);
 
-      const atuais = await tx.campos_entidade.findMany({
+      const lista_campo_atual = await tx.campo_entidade.findMany({
         where: { Entidade_id: entidadeId, excluido_em: null },
         select: { id: true, chave: true, nome: true, tipo: true, obrigatorio: true, unico: true, indexado: true, Entidade_destino_id: true },
       });
-      const visiveis = new Map(atuais.map((campo) => [campo.id.toString(), campo]));
-      const informados = [...campos.flatMap((campo) => (campo.id ? [campo.id] : [])), ...excluir];
+      const visivelPorId = new Map(lista_campo_atual.map((campo) => [campo.id.toString(), campo]));
+      const lista_id_informado = [...lista_campo.flatMap((campo) => (campo.id ? [campo.id] : [])), ...lista_excluir];
 
       // Cada campo visível aparece exatamente uma vez: mantido ou excluído.
-      if (new Set(informados).size !== informados.length || informados.length !== visiveis.size || informados.some((id) => !visiveis.has(id)))
+      if (
+        new Set(lista_id_informado).size !== lista_id_informado.length ||
+        lista_id_informado.length !== visivelPorId.size ||
+        lista_id_informado.some((id) => !visivelPorId.has(id))
+      )
         throw new ErroIntegridade(TELA_DESATUALIZADA);
 
-      const destinos = await validarDestinos(campos, usuario.id, tx);
+      const lista_destino = await validarDestino(lista_campo, usuario.id, tx);
 
-      if (!destinos) throw new ErroIntegridade('Uma das entidades relacionadas não existe ou não pertence a você.');
+      if (!lista_destino) throw new ErroIntegridade('Uma das entidades relacionadas não existe ou não pertence a você.');
 
       // Mudanças que exigem campo sem valores.
-      const mudaTipo = (i: number) => !tiposCompativeis(visiveis.get(campos[i].id!)!.tipo as TipoCampo, campos[i].tipo);
-      const mudaDestino = (i: number) => campos[i].tipo === 'relacionamento' && visiveis.get(campos[i].id!)!.Entidade_destino_id !== destinos[i];
-      const sensiveis = campos.flatMap((campo, i) => (campo.id && (mudaTipo(i) || mudaDestino(i)) ? [i] : []));
-      const comValores = await camposComValores(
+      const mudaTipo = (i: number) => !tipoCompativel(visivelPorId.get(lista_campo[i].id!)!.tipo as TipoCampo, lista_campo[i].tipo);
+      const mudaDestino = (i: number) =>
+        lista_campo[i].tipo === 'relacionamento' && visivelPorId.get(lista_campo[i].id!)!.Entidade_destino_id !== lista_destino[i];
+      const lista_sensivel = lista_campo.flatMap((campo, i) => (campo.id && (mudaTipo(i) || mudaDestino(i)) ? [i] : []));
+      const lista_id_preenchido = await listarCampoPreenchido(
         tx,
         entidadeId,
-        sensiveis.map((i) => visiveis.get(campos[i].id!)!)
+        lista_sensivel.map((i) => visivelPorId.get(lista_campo[i].id!)!)
       );
 
-      for (const i of sensiveis) {
-        const atual = visiveis.get(campos[i].id!)!;
+      for (const i of lista_sensivel) {
+        const atual = visivelPorId.get(lista_campo[i].id!)!;
 
-        if (!comValores.has(atual.id)) continue;
+        if (!lista_id_preenchido.has(atual.id)) continue;
         if (mudaTipo(i)) throw new ErroIntegridade(`O tipo do campo "${atual.nome}" não pode mudar: já há registros com valor nele.`);
         if (mudaDestino(i)) throw new ErroIntegridade(`A entidade relacionada do campo "${atual.nome}" não pode mudar: já há vínculos nele.`);
       }
 
-      if (await tx.entidades.findFirst({ where: { Espaco_trabalho_id: acesso.areaId, nome, id: { not: entidadeId } }, select: { id: true } }))
+      if (await tx.entidade.findFirst({ where: { Espaco_trabalho_id: acesso.areaId, nome, id: { not: entidadeId } }, select: { id: true } }))
         throw new ErroIntegridade(`Já existe uma entidade chamada "${nome}" nesta área.`);
 
       // Excluir = ocultar. Os valores nos registros e os vínculos ficam intactos.
-      const idsExcluir = excluir.map((id) => visiveis.get(id)!.id);
+      const lista_id_excluir = lista_excluir.map((id) => visivelPorId.get(id)!.id);
 
-      if (idsExcluir.length) {
-        await tx.campos_entidade.updateMany({ where: { id: { in: idsExcluir } }, data: { excluido_em: new Date() } });
-        await tx.campos_formulario.deleteMany({ where: { Campo_entidade_id: { in: idsExcluir } } });
-        await apagarIndices(tx, idsExcluir);
+      if (lista_id_excluir.length) {
+        await tx.campo_entidade.updateMany({ where: { id: { in: lista_id_excluir } }, data: { excluido_em: new Date() } });
+        await tx.campo_formulario.deleteMany({ where: { Campo_entidade_id: { in: lista_id_excluir } } });
+        await apagarIndice(tx, lista_id_excluir);
       }
 
       // Apresentação que deixa de fazer sentido: formatação de campos ocultos ou que mudaram de tipo.
-      const trocaramTipo = sensiveis.filter(mudaTipo).map((i) => visiveis.get(campos[i].id!)!.id);
-      const semFormatacao = [...idsExcluir, ...trocaramTipo];
+      const lista_id_tipo_trocado = lista_sensivel.filter(mudaTipo).map((i) => visivelPorId.get(lista_campo[i].id!)!.id);
+      const lista_id_sem_formatacao = [...lista_id_excluir, ...lista_id_tipo_trocado];
 
-      if (semFormatacao.length) await tx.regras_formatacao.deleteMany({ where: { Campo_entidade_id: { in: semFormatacao } } });
+      if (lista_id_sem_formatacao.length) await tx.regra_formatacao.deleteMany({ where: { Campo_entidade_id: { in: lista_id_sem_formatacao } } });
       // Regras e valor padrão dos formulários também eram do tipo antigo.
-      if (trocaramTipo.length) await tx.campos_formulario.updateMany({ where: { Campo_entidade_id: { in: trocaramTipo } }, data: { configuracao: null } });
+      if (lista_id_tipo_trocado.length)
+        await tx.campo_formulario.updateMany({ where: { Campo_entidade_id: { in: lista_id_tipo_trocado } }, data: { configuracao: null } });
 
-      const novosObrigatorios: bigint[] = [];
-      const reindexar: CampoIndexavel[] = [];
+      const lista_id_obrigatorio: bigint[] = [];
+      const lista_campo_reindexar: CampoIndexavel[] = [];
 
-      for (const [ordem, campo] of campos.entries()) {
+      for (const [ordem, campo] of lista_campo.entries()) {
         const definicao = {
           nome: campo.nome,
           tipo: campo.tipo,
           obrigatorio: campo.obrigatorio,
-          ...indicesDoCampo(campo),
-          configuracao: configuracaoDoCampo(campo),
-          Entidade_destino_id: destinos[ordem],
+          ...indiceCampo(campo),
+          configuracao: configuracaoCampo(campo),
+          Entidade_destino_id: lista_destino[ordem],
           ordem,
         };
 
         if (campo.id) {
-          const atual = visiveis.get(campo.id)!;
+          const atual = visivelPorId.get(campo.id)!;
 
           // A chave nunca é alterada aqui.
-          await tx.campos_entidade.update({ where: { id: atual.id }, data: definicao });
-          if (campo.obrigatorio && !atual.obrigatorio) novosObrigatorios.push(atual.id);
-          if (definicao.unico !== atual.unico || definicao.indexado !== atual.indexado) reindexar.push({ ...definicao, id: atual.id, chave: atual.chave });
+          await tx.campo_entidade.update({ where: { id: atual.id }, data: definicao });
+          if (campo.obrigatorio && !atual.obrigatorio) lista_id_obrigatorio.push(atual.id);
+          if (definicao.unico !== atual.unico || definicao.indexado !== atual.indexado)
+            lista_campo_reindexar.push({ ...definicao, id: atual.id, chave: atual.chave });
         } else {
-          const criado = await tx.campos_entidade.create({ data: { ...definicao, Entidade_id: entidadeId, chave: randomUUID() }, select: { id: true } });
+          const criado = await tx.campo_entidade.create({ data: { ...definicao, Entidade_id: entidadeId, chave: randomUUID() }, select: { id: true } });
 
-          if (campo.obrigatorio) novosObrigatorios.push(criado.id);
+          if (campo.obrigatorio) lista_id_obrigatorio.push(criado.id);
         }
       }
 
-      await refazerIndices(tx, entidadeId, reindexar);
+      await refazerIndice(tx, entidadeId, lista_campo_reindexar);
 
-      if (novosObrigatorios.length) await incluirNosFormularios(tx, entidadeId, novosObrigatorios);
+      if (lista_id_obrigatorio.length) await incluirCampoFormulario(tx, entidadeId, lista_id_obrigatorio);
 
-      await tx.entidades.update({ where: { id: entidadeId }, data: { nome, descricao } });
+      await tx.entidade.update({ where: { id: entidadeId }, data: { nome, descricao } });
     }, TEMPO_LIMITE);
   } catch (erro) {
     if (erro instanceof ErroIntegridade) return { erro: erro.message };
-    if (conflitoDeConcorrencia(erro)) return { erro: MENSAGEM_CONFLITO };
+    if (conflitoConcorrencia(erro)) return { erro: MENSAGEM_CONFLITO };
     if (violouChaveEstrangeira(erro)) return { erro: 'Uma das entidades relacionadas não existe mais. Recarregue a página.' };
 
     return { erro: 'Não foi possível salvar a entidade. Tente novamente.' };
@@ -286,42 +288,42 @@ export async function editarEntidade(entidadeIdTexto: unknown, dados: unknown): 
  * - As chaves estrangeiras RESTRICT garantem a regra mesmo com gravações simultâneas.
  */
 export async function excluirEntidade(entidadeIdTexto: unknown): Promise<EstadoAcao> {
-  const usuario = await verifySession();
+  const usuario = await verificarSessao();
 
   if (!usuario) return { erro: 'Sua sessão expirou. Entre novamente.' };
 
   const entidadeId = parseId(entidadeIdTexto);
-  const acesso = entidadeId ? await papelNaEntidade(entidadeId, usuario.id) : null;
+  const acesso = entidadeId ? await papelEntidade(entidadeId, usuario.id) : null;
 
   if (!entidadeId || acesso?.papel !== 'dono') return { erro: SEM_PERMISSAO };
 
-  const bloqueio = (referencias: string) => `Não é possível excluir: ${referencias} para registros desta entidade.`;
+  const bloqueio = (descricao: string) => `Não é possível excluir: ${descricao} para registros desta entidade.`;
 
   try {
     await emTransacao(async (tx) => {
       if (!(await travarEntidade(tx, entidadeId, 'exclusiva'))) throw new ErroIntegridade(SEM_PERMISSAO);
 
-      const referencias = await referenciasExternasAEntidade(tx, entidadeId);
+      const lista_referencia = await listarReferenciaEntidade(tx, entidadeId);
 
-      if (referencias.length) throw new ErroIntegridade(bloqueio(descreverReferencias(referencias)));
+      if (lista_referencia.length) throw new ErroIntegridade(bloqueio(descreverReferencia(lista_referencia)));
 
-      const apontam = (await camposQueApontamPara(tx, entidadeId)).map((campo) => campo.id);
+      const lista_id_referencia = (await listarCampoReferencia(tx, entidadeId)).map((campo) => campo.id);
 
-      if (apontam.length) {
-        await tx.campos_entidade.updateMany({ where: { id: { in: apontam }, excluido_em: null }, data: { excluido_em: new Date() } });
-        await tx.campos_formulario.deleteMany({ where: { Campo_entidade_id: { in: apontam } } });
-        await tx.regras_formatacao.deleteMany({ where: { Campo_entidade_id: { in: apontam } } });
+      if (lista_id_referencia.length) {
+        await tx.campo_entidade.updateMany({ where: { id: { in: lista_id_referencia }, excluido_em: null }, data: { excluido_em: new Date() } });
+        await tx.campo_formulario.deleteMany({ where: { Campo_entidade_id: { in: lista_id_referencia } } });
+        await tx.regra_formatacao.deleteMany({ where: { Campo_entidade_id: { in: lista_id_referencia } } });
       }
 
       // Nenhum campo (de outra entidade ou desta, num auto-relacionamento) continua apontando para ela.
-      await tx.campos_entidade.updateMany({ where: { Entidade_destino_id: entidadeId }, data: { Entidade_destino_id: null } });
+      await tx.campo_entidade.updateMany({ where: { Entidade_destino_id: entidadeId }, data: { Entidade_destino_id: null } });
       // Vínculos que saem dos registros desta entidade vão junto com eles.
-      await tx.registros_relacionamentos.deleteMany({ where: { campos_entidade: { Entidade_id: entidadeId } } });
-      await tx.entidades.delete({ where: { id: entidadeId } });
+      await tx.registro_relacionamento.deleteMany({ where: { campo_entidade: { Entidade_id: entidadeId } } });
+      await tx.entidade.delete({ where: { id: entidadeId } });
     });
   } catch (erro) {
     if (erro instanceof ErroIntegridade) return { erro: erro.message };
-    if (conflitoDeConcorrencia(erro)) return { erro: MENSAGEM_CONFLITO };
+    if (conflitoConcorrencia(erro)) return { erro: MENSAGEM_CONFLITO };
     // Um vínculo surgiu entre a verificação e a exclusão: o banco recusou.
     if (violouChaveEstrangeira(erro)) return { erro: bloqueio('registros de outras entidades apontam') };
 

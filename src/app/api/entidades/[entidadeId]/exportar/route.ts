@@ -1,9 +1,9 @@
-import { papelNaEntidade } from '@/lib/acesso';
-import { idsDaSelecao, regrasDaEntidade } from '@/lib/consulta-registros';
-import { verifySession } from '@/lib/dal';
-import { type ColunaExportada, exportar, nomeDoArquivo, TIPOS_CONTEUDO } from '@/lib/exportacao';
+import { papelEntidade } from '@/lib/acesso';
+import { listarRegraFormatacao, resolverSelecao } from '@/lib/consulta-registros';
+import { verificarSessao } from '@/lib/dal';
+import { type ColunaExportada, exportar, nomeArquivo, TIPO_CONTEUDO } from '@/lib/exportacao';
 import { prisma } from '@/lib/prisma';
-import { camposDaEntidade } from '@/lib/registros';
+import { listarCampo } from '@/lib/registros';
 import { parseId } from '@/lib/schemas/comum';
 import { exportacaoSchema } from '@/lib/schemas/selecao';
 
@@ -16,51 +16,53 @@ const erro = (mensagem: string, status: number) => Response.json({ erro: mensage
  * pode exportá-los. Só saem campos visíveis, nas colunas e com os rótulos da tabela.
  */
 export async function POST(request: Request, { params }: Contexto) {
-  const usuario = await verifySession();
+  const usuario = await verificarSessao();
 
   if (!usuario) return erro('Sua sessão expirou. Entre novamente.', 401);
 
   const entidadeId = parseId((await params).entidadeId);
-  const entidade = entidadeId ? await prisma.entidades.findUnique({ where: { id: entidadeId }, select: { nome: true } }) : null;
+  const entidade = entidadeId ? await prisma.entidade.findUnique({ where: { id: entidadeId }, select: { nome: true } }) : null;
 
   // Inexistente e sem acesso respondem igual.
-  if (!entidadeId || !entidade || !(await papelNaEntidade(entidadeId, usuario.id))) return erro('Entidade não encontrada.', 404);
+  if (!entidadeId || !entidade || !(await papelEntidade(entidadeId, usuario.id))) return erro('Entidade não encontrada.', 404);
 
   const corpo = exportacaoSchema.safeParse(await request.json().catch(() => null));
 
   if (!corpo.success) return erro(corpo.error.issues[0]?.message ?? 'Pedido de exportação inválido.', 400);
 
   const { formato, divisor, selecao } = corpo.data;
-  const campos = await camposDaEntidade(entidadeId);
-  const campoPorChave = new Map(campos.map((campo) => [campo.chave, campo]));
+  const lista_campo = await listarCampo(entidadeId);
+  const campoPorChave = new Map(lista_campo.map((campo) => [campo.chave, campo]));
   // Chaves conferidas: só campos visíveis da entidade; sem colunas informadas, todas.
-  const pedidas = corpo.data.colunas.flatMap((coluna): ColunaExportada[] => {
+  const lista_coluna_pedida = corpo.data.lista_coluna.flatMap((coluna): ColunaExportada[] => {
     const campo = campoPorChave.get(coluna.chave);
 
     return campo ? [{ chave: campo.chave, nome: coluna.nome, tipo: campo.tipo, formato: campo.formato }] : [];
   });
-  const colunas = pedidas.length ? pedidas : campos.map((campo) => ({ chave: campo.chave, nome: campo.nome, tipo: campo.tipo, formato: campo.formato }));
-  const { ids } = await idsDaSelecao(prisma, entidadeId, campos, selecao);
+  const lista_coluna = lista_coluna_pedida.length
+    ? lista_coluna_pedida
+    : lista_campo.map((campo) => ({ chave: campo.chave, nome: campo.nome, tipo: campo.tipo, formato: campo.formato }));
+  const { lista_id } = await resolverSelecao(prisma, entidadeId, lista_campo, selecao);
 
-  if (!ids.length) return erro('Nenhum dos registros selecionados existe mais.', 404);
+  if (!lista_id.length) return erro('Nenhum dos registros selecionados existe mais.', 404);
 
-  const arquivo = nomeDoArquivo(entidade.nome, formato);
+  const arquivo = nomeArquivo(entidade.nome, formato);
   const corpoArquivo = exportar({
     formato,
     divisor,
     nomeEntidade: entidade.nome,
-    colunas,
-    campos,
-    ids,
-    regras: formato === 'xlsx' ? await regrasDaEntidade(entidadeId) : [],
+    lista_coluna,
+    lista_campo,
+    lista_id,
+    lista_regra: formato === 'xlsx' ? await listarRegraFormatacao(entidadeId) : [],
   });
 
   return new Response(corpoArquivo, {
     headers: {
-      'Content-Type': TIPOS_CONTEUDO[formato],
+      'Content-Type': TIPO_CONTEUDO[formato],
       'Content-Disposition': `attachment; filename="${arquivo}"; filename*=UTF-8''${encodeURIComponent(arquivo)}`,
       'Cache-Control': 'no-store',
-      'X-Total-Registros': String(ids.length),
+      'X-Total-Registros': String(lista_id.length),
     },
   });
 }

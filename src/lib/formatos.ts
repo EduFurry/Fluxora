@@ -40,28 +40,28 @@ export function dataHoraValida(texto: string) {
   return /^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d$/.test(texto) && dataValida(texto.slice(0, 10));
 }
 
-const formatadores = new Map<string, Intl.NumberFormat>();
+const formatadorPorOpcao = new Map<string, Intl.NumberFormat>();
 
 /** `Intl.NumberFormat` é caro de criar: um por combinação de opções. */
-function formatador(opcoes: Intl.NumberFormatOptions) {
-  const chave = JSON.stringify(opcoes);
-  const existente = formatadores.get(chave);
+function formatador(opcao: Intl.NumberFormatOptions) {
+  const chave = JSON.stringify(opcao);
+  const existente = formatadorPorOpcao.get(chave);
 
   if (existente) return existente;
 
-  const novo = new Intl.NumberFormat('pt-BR', opcoes);
+  const novo = new Intl.NumberFormat('pt-BR', opcao);
 
-  formatadores.set(chave, novo);
+  formatadorPorOpcao.set(chave, novo);
 
   return novo;
 }
 
 /** Casas decimais fixas do campo, ou `null` para mostrar as que o número tiver. Moeda usa 2 por padrão. */
-export const casasDoCampo = (tipo: TipoCampo, formato: FormatoCampo) => formato.casas ?? (tipo === 'moeda' ? 2 : null);
+export const casasCampo = (tipo: TipoCampo, formato: FormatoCampo) => formato.casas ?? (tipo === 'moeda' ? 2 : null);
 
 /** Número como aparece na tabela: "1.234,5", "R$ 1.234,50" ou "15%". `maximo` limita as casas quando não há um número fixo. */
 export function formatarNumero(tipo: TipoCampo, valor: number, formato: FormatoCampo, maximo = 10) {
-  const casas = casasDoCampo(tipo, formato);
+  const casas = casasCampo(tipo, formato);
   const digitos = casas === null ? { maximumFractionDigits: maximo } : { minimumFractionDigits: casas, maximumFractionDigits: casas };
 
   if (tipo === 'moeda') return formatador({ style: 'currency', currency: formato.moeda, ...digitos }).format(valor);

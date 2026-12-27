@@ -5,25 +5,25 @@ import { SignJWT, jwtVerify } from 'jose';
 import { cookies } from 'next/headers';
 import { randomUUID } from 'node:crypto';
 
-const secret = process.env.SESSION_SECRET;
-const COOKIE_NAME = process.env.COOKIE_NAME;
-const SESSION_DURATION = Number(process.env.SESSION_DURATION);
+const segredo = process.env.SESSION_SECRET;
+const NOME_COOKIE = process.env.COOKIE_NAME;
+const DURACAO_SESSAO = Number(process.env.SESSION_DURATION);
 
-if (!secret) throw new Error('SESSION_SECRET não foi configurada.');
-if (!COOKIE_NAME) throw new Error('COOKIE_NAME não foi configurada.');
-if (!Number.isInteger(SESSION_DURATION) || SESSION_DURATION <= 0) throw new Error('SESSION_DURATION deve ser um número inteiro positivo, em milissegundos.');
+if (!segredo) throw new Error('SESSION_SECRET não foi configurada.');
+if (!NOME_COOKIE) throw new Error('COOKIE_NAME não foi configurada.');
+if (!Number.isInteger(DURACAO_SESSAO) || DURACAO_SESSAO <= 0) throw new Error('SESSION_DURATION deve ser um número inteiro positivo, em milissegundos.');
 
-const encodedKey = new TextEncoder().encode(secret);
+const chave = new TextEncoder().encode(segredo);
 
 /**
  * Assina um JWT (HS256) com o `sessionId` no payload.
  *
- * @param sessionId - ID da sessão a ser embutido no token.
- * @param expiresAt - Momento de expiração do token (o mesmo da sessão e do cookie).
+ * @param sessaoId - ID da sessão a ser embutido no token.
+ * @param expiraEm - Momento de expiração do token (o mesmo da sessão e do cookie).
  * @returns JWT assinado.
  */
-async function encrypt(sessionId: string, expiresAt: Date) {
-  return new SignJWT({ sessionId }).setProtectedHeader({ alg: 'HS256' }).setIssuedAt().setExpirationTime(expiresAt).sign(encodedKey);
+async function assinarToken(sessaoId: string, expiraEm: Date) {
+  return new SignJWT({ sessionId: sessaoId }).setProtectedHeader({ alg: 'HS256' }).setIssuedAt().setExpirationTime(expiraEm).sign(chave);
 }
 
 /**
@@ -32,9 +32,9 @@ async function encrypt(sessionId: string, expiresAt: Date) {
  * @param token - JWT a ser verificado.
  * @returns O `sessionId` ou `null` se o token for inválido/expirado.
  */
-async function decrypt(token: string) {
+async function lerToken(token: string) {
   try {
-    const { payload } = await jwtVerify(token, encodedKey, { algorithms: ['HS256'] });
+    const { payload } = await jwtVerify(token, chave, { algorithms: ['HS256'] });
 
     if (typeof payload.sessionId !== 'string') return null;
 
@@ -49,18 +49,18 @@ async function decrypt(token: string) {
  * grava o cookie `httpOnly` no cliente. Banco, token e cookie usam
  * a mesma expiração, definida por `SESSION_DURATION`.
  *
- * @param userId - ID do usuário dono da sessão.
+ * @param usuarioId - ID do usuário dono da sessão.
  */
-export async function createSession(userId: bigint) {
-  const expiresAt = new Date(Date.now() + SESSION_DURATION);
-  const sessionId = randomUUID();
+export async function criarSessao(usuarioId: bigint) {
+  const expiraEm = new Date(Date.now() + DURACAO_SESSAO);
+  const sessaoId = randomUUID();
 
-  await prisma.sessoes.create({ data: { id: sessionId, Usuario_id: userId, expira_em: expiresAt } });
+  await prisma.sessao.create({ data: { id: sessaoId, Usuario_id: usuarioId, expira_em: expiraEm } });
 
-  const token = await encrypt(sessionId, expiresAt);
+  const token = await assinarToken(sessaoId, expiraEm);
   const cookieStore = await cookies();
 
-  cookieStore.set(COOKIE_NAME, token, { httpOnly: true, secure: process.env.NODE_ENV === 'production', expires: expiresAt, sameSite: 'lax', path: '/' });
+  cookieStore.set(NOME_COOKIE, token, { httpOnly: true, secure: process.env.NODE_ENV === 'production', expires: expiraEm, sameSite: 'lax', path: '/' });
 }
 
 /**
@@ -69,37 +69,37 @@ export async function createSession(userId: bigint) {
  * @returns A sessão (`{ id, Usuario_id, expira_em }`) ou `null` se
  *          não houver cookie, token inválido ou sessão expirada.
  */
-export async function getSession() {
+export async function lerSessao() {
   const cookieStore = await cookies();
-  const token = cookieStore.get(COOKIE_NAME)?.value;
+  const token = cookieStore.get(NOME_COOKIE)?.value;
 
   if (!token) return null;
 
-  const sessionId = await decrypt(token);
+  const sessaoId = await lerToken(token);
 
-  if (!sessionId) return null;
+  if (!sessaoId) return null;
 
-  const session = await prisma.sessoes.findFirst({
-    where: { id: sessionId, expira_em: { gt: new Date() } },
+  const sessao = await prisma.sessao.findFirst({
+    where: { id: sessaoId, expira_em: { gt: new Date() } },
     select: { id: true, Usuario_id: true, expira_em: true },
   });
 
-  return session ?? null;
+  return sessao ?? null;
 }
 
 /**
  * Remove a sessão atual: apaga o registro no banco (se houver token válido)
  * e limpa o cookie de sessão.
  */
-export async function deleteSession() {
+export async function excluirSessao() {
   const cookieStore = await cookies();
-  const token = cookieStore.get(COOKIE_NAME)?.value;
+  const token = cookieStore.get(NOME_COOKIE)?.value;
 
   if (token) {
-    const sessionId = await decrypt(token);
+    const sessaoId = await lerToken(token);
 
-    if (sessionId) await prisma.sessoes.deleteMany({ where: { id: sessionId } });
+    if (sessaoId) await prisma.sessao.deleteMany({ where: { id: sessaoId } });
   }
 
-  cookieStore.delete(COOKIE_NAME);
+  cookieStore.delete(NOME_COOKIE);
 }

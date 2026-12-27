@@ -3,7 +3,7 @@ import 'server-only';
 import { PrismaClient } from '@/../prisma/prisma/client';
 import { PrismaMariaDb } from '@prisma/adapter-mariadb';
 
-const globalForPrisma = globalThis as unknown as { prisma: PrismaClient | undefined };
+const globalPrisma = globalThis as unknown as { prisma: PrismaClient | undefined };
 
 const adapter = new PrismaMariaDb({
   host: process.env.DB_HOST!,
@@ -14,6 +14,6 @@ const adapter = new PrismaMariaDb({
   connectionLimit: 5,
 });
 
-export const prisma = globalForPrisma.prisma ?? new PrismaClient({ adapter });
+export const prisma = globalPrisma.prisma ?? new PrismaClient({ adapter });
 
-if (process.env.NODE_ENV !== 'production') globalForPrisma.prisma = prisma;
+if (process.env.NODE_ENV !== 'production') globalPrisma.prisma = prisma;

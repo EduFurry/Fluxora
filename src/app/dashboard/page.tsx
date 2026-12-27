@@ -1,19 +1,19 @@
 import { AreaCard } from '@/components/areas/area-card';
 import { NovaAreaDialog } from '@/components/areas/nova-area-dialog';
 import { PageHeader } from '@/components/page-header';
-import { requireSession } from '@/lib/dal';
+import { exigirSessao } from '@/lib/dal';
 import { formatarData } from '@/lib/helpers';
 import { prisma } from '@/lib/prisma';
 import { FolderOpenIcon } from 'lucide-react';
 
 export default async function Page() {
   // A checagem no layout não basta sozinha: cada página valida a sessão também.
-  const usuario = await requireSession();
+  const usuario = await exigirSessao();
 
-  const areas = await prisma.espacos_trabalho.findMany({
+  const lista_area = await prisma.espaco_trabalho.findMany({
     where: { Usuario_criador_id: usuario.id },
     orderBy: { nome: 'asc' },
-    select: { id: true, nome: true, criado_em: true, _count: { select: { entidades: true, membros_espaco: true } } },
+    select: { id: true, nome: true, criado_em: true, _count: { select: { lista_entidade: true, lista_membro: true } } },
   });
 
   return (
@@ -25,10 +25,10 @@ export default async function Page() {
             <h1 className="text-2xl font-semibold tracking-tight">Minhas áreas</h1>
             <p className="text-muted-foreground text-sm">Suas áreas de trabalho particulares e as que você compartilhou.</p>
           </div>
-          {areas.length > 0 && <NovaAreaDialog />}
+          {lista_area.length > 0 && <NovaAreaDialog />}
         </div>
 
-        {areas.length === 0 ? (
+        {lista_area.length === 0 ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-xl border border-dashed p-10 text-center">
             <FolderOpenIcon className="text-muted-foreground size-10" />
             <div className="space-y-1">
@@ -41,13 +41,13 @@ export default async function Page() {
           </div>
         ) : (
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6">
-            {areas.map((area) => (
+            {lista_area.map((area) => (
               <AreaCard
                 key={area.id}
                 id={area.id}
                 nome={area.nome}
-                totalEntidades={area._count.entidades}
-                compartilhada={area._count.membros_espaco > 0}
+                totalEntidade={area._count.lista_entidade}
+                compartilhada={area._count.lista_membro > 0}
                 detalhe={formatarData(area.criado_em)}
               />
             ))}

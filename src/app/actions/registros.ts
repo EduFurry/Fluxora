@@ -1,34 +1,34 @@
 'use server';
 
 import { Prisma } from '@/../prisma/prisma/client';
-import { papelNaEntidade, podeEditarRegistros } from '@/lib/acesso';
-import { idsDaSelecao } from '@/lib/consulta-registros';
-import { verifySession } from '@/lib/dal';
+import { papelEntidade, podeEditarRegistro } from '@/lib/acesso';
+import { resolverSelecao } from '@/lib/consulta-registros';
+import { verificarSessao } from '@/lib/dal';
 import { hoje } from '@/lib/datas';
 import { indexarRegistro } from '@/lib/indices';
 import {
-  conflitoDeConcorrencia,
-  descreverReferencias,
+  conflitoConcorrencia,
+  descreverReferencia,
   emTransacao,
   ErroIntegridade,
+  listarReferenciaRegistro,
   MENSAGEM_CONFLITO,
-  referenciasExternasAoRegistro,
   travarEntidade,
   violouChaveEstrangeira,
   violouUnicidade,
 } from '@/lib/integridade';
 import { prisma } from '@/lib/prisma';
-import { type CampoEntidade, camposDaEntidade, layoutDoPreenchimento, lerDados } from '@/lib/registros';
+import { type CampoEntidade, layoutPreenchimento, lerDados, listarCampo } from '@/lib/registros';
 import { parseId } from '@/lib/schemas/comum';
-import { diasDaEdicao, errosPorCampo, montarSchemaRegistro, valorParaEntrada, type ValorRegistro } from '@/lib/schemas/registros';
-import { problemaDoValor } from '@/lib/schemas/regras';
+import { erroPorCampo, listarDiaEdicao, montarSchemaRegistro, valorParaEntrada, type ValorRegistro } from '@/lib/schemas/registros';
+import { problemaValor } from '@/lib/schemas/regras';
 import { selecaoSchema } from '@/lib/schemas/selecao';
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 
-export type ResultadoRegistro = { erro: string; errosCampos?: Record<string, string> } | { ok: true };
+export type ResultadoRegistro = { erro: string; erroPorChave?: Record<string, string> } | { ok: true };
 
-const entradaSchema = z.object({ Formulario_id: z.string().nullable(), valores: z.record(z.string(), z.union([z.string(), z.boolean()])) });
+const entradaSchema = z.object({ Formulario_id: z.string().nullable(), valorPorChave: z.record(z.string(), z.union([z.string(), z.boolean()])) });
 
 const novoRegistroSchema = entradaSchema.extend({ Entidade_id: z.string() });
 
@@ -39,36 +39,36 @@ const VALOR_REPETIDO = 'Outro registro acabou de ser salvo com um valor que não
 const DESTINO_SUMIU = 'Um dos registros escolhidos não existe mais. Recarregue a página e escolha outro.';
 
 /** Erro de validação de campo, para destacar o campo no formulário. */
-class ErroDeCampo extends ErroIntegridade {
+class ErroCampo extends ErroIntegridade {
   constructor(
     mensagem: string,
-    readonly errosCampos: Record<string, string>
+    readonly erroPorChave: Record<string, string>
   ) {
     super(mensagem);
   }
 }
 
 type Gravacao = {
-  /** Valores dos campos simples do formulário (vão para `registros.dados`). */
-  simples: [chave: string, valor: ValorRegistro][];
+  /** Valores dos campos simples do formulário (vão para `registro.dados`). */
+  lista_valor: [chave: string, valor: ValorRegistro][];
   /** Campos de relacionamento do formulário e o registro escolhido em cada um. */
-  relacionais: { campoId: bigint; destinoId: bigint | null }[];
-  campos: CampoEntidade[];
+  lista_relacionamento: { campoId: bigint; destinoId: bigint | null }[];
+  lista_campo: CampoEntidade[];
   /** Nome de cada campo no formulário, pela chave, para as mensagens de erro. */
-  rotulos: Map<string, string>;
+  rotuloPorChave: Map<string, string>;
 };
 
 /** Atualiza os índices do registro, na mesma transação. Valor repetido em campo único desfaz a gravação. */
-async function gravarIndices(tx: Prisma.TransactionClient, registroId: bigint, dados: Record<string, unknown>, { campos, rotulos }: Gravacao) {
-  const repetidos = await indexarRegistro(tx, registroId, campos, dados);
+async function gravarIndice(tx: Prisma.TransactionClient, registroId: bigint, dados: Record<string, unknown>, { lista_campo, rotuloPorChave }: Gravacao) {
+  const lista_repetido = await indexarRegistro(tx, registroId, lista_campo, dados);
 
-  if (!repetidos.length) return;
+  if (!lista_repetido.length) return;
 
-  const erros = Object.fromEntries(
-    repetidos.map(({ chave, nome }) => [chave, `Já existe um registro com este valor em "${rotulos.get(chave) ?? nome}", que não pode se repetir.`])
+  const erroPorChave = Object.fromEntries(
+    lista_repetido.map(({ chave, nome }) => [chave, `Já existe um registro com este valor em "${rotuloPorChave.get(chave) ?? nome}", que não pode se repetir.`])
   );
 
-  throw new ErroDeCampo(Object.values(erros)[0], erros);
+  throw new ErroCampo(Object.values(erroPorChave)[0], erroPorChave);
 }
 
 /**
@@ -78,90 +78,92 @@ async function gravarIndices(tx: Prisma.TransactionClient, registroId: bigint, d
  * mesmo tempo, a chave estrangeira recusa o vínculo. As regras sobre atributos do objeto são
  * conferidas aqui, com os dados atuais dele.
  *
- * @param anterior O registro como está salvo, nas edições (ver `diasDaEdicao`).
+ * @param anterior O registro como está salvo, nas edições (ver `listarDiaEdicao`).
  */
 async function validarGravacao(
   tx: Prisma.TransactionClient,
   entidadeId: bigint,
   formularioId: string | null,
-  valores: Record<string, unknown>,
-  anterior: { dados: Record<string, unknown>; destinos: Map<bigint, bigint>; dias: string[] } | null = null
+  valorPorChave: Record<string, unknown>,
+  anterior: { dados: Record<string, unknown>; destinoPorCampo: Map<bigint, bigint>; lista_dia: string[] } | null = null
 ): Promise<Gravacao> {
   const idFormulario = formularioId === null ? null : parseId(formularioId);
 
   if (formularioId !== null && !idFormulario) throw new ErroIntegridade('Formulário não encontrado.');
 
-  const campos = await camposDaEntidade(entidadeId, tx);
-  const layout = await layoutDoPreenchimento(entidadeId, idFormulario, campos, tx);
+  const lista_campo = await listarCampo(entidadeId, tx);
+  const layout = await layoutPreenchimento(entidadeId, idFormulario, lista_campo, tx);
 
   if (!layout) throw new ErroIntegridade('Formulário não encontrado. Recarregue a página.');
 
-  const regras = layout.linhas.flat();
-  const originais =
+  const lista_regra = layout.lista_linha.flat();
+  const original =
     anterior &&
     Object.fromEntries(
-      regras.map((regra) => [
+      lista_regra.map((regra) => [
         regra.chave,
         regra.tipo === 'relacionamento'
-          ? (anterior.destinos.get(BigInt(regra.campoId))?.toString() ?? '')
+          ? (anterior.destinoPorCampo.get(BigInt(regra.campoId))?.toString() ?? '')
           : valorParaEntrada(regra.tipo, anterior.dados[regra.chave]),
       ])
     );
-  const dias = diasDaEdicao(valores, originais, anterior?.dias ?? []);
-  const resultado = montarSchemaRegistro(regras, dias).safeParse(valores);
+  const listarDia = listarDiaEdicao(valorPorChave, original, anterior?.lista_dia ?? []);
+  const resultado = montarSchemaRegistro(lista_regra, listarDia).safeParse(valorPorChave);
 
-  if (!resultado.success) throw new ErroDeCampo(resultado.error.issues[0]?.message ?? 'Dados inválidos.', errosPorCampo(resultado.error));
+  if (!resultado.success) throw new ErroCampo(resultado.error.issues[0]?.message ?? 'Dados inválidos.', erroPorCampo(resultado.error));
 
-  const validados = resultado.data as Record<string, ValorRegistro>;
-  const simples = regras.filter((regra) => regra.tipo !== 'relacionamento').map((regra) => [regra.chave, validados[regra.chave]] as [string, ValorRegistro]);
-  const relacionais = regras
+  const validado = resultado.data as Record<string, ValorRegistro>;
+  const lista_valor = lista_regra
+    .filter((regra) => regra.tipo !== 'relacionamento')
+    .map((regra) => [regra.chave, validado[regra.chave]] as [string, ValorRegistro]);
+  const lista_relacionamento = lista_regra
     .filter((regra) => regra.tipo === 'relacionamento')
-    .map((regra) => ({ regra, campoId: BigInt(regra.campoId), destinoId: validados[regra.chave] ? BigInt(validados[regra.chave] as string) : null }));
+    .map((regra) => ({ regra, campoId: BigInt(regra.campoId), destinoId: validado[regra.chave] ? BigInt(validado[regra.chave] as string) : null }));
 
-  const idsDestino = relacionais.flatMap((item) => (item.destinoId ? [item.destinoId] : []));
-  const destinos = idsDestino.length
-    ? await tx.registros.findMany({ where: { id: { in: idsDestino } }, select: { id: true, Entidade_id: true, dados: true } })
+  const lista_id_destino = lista_relacionamento.flatMap((item) => (item.destinoId ? [item.destinoId] : []));
+  const lista_destino = lista_id_destino.length
+    ? await tx.registro.findMany({ where: { id: { in: lista_id_destino } }, select: { id: true, Entidade_id: true, dados: true } })
     : [];
-  const destinoPorId = new Map(destinos.map((destino) => [destino.id, destino]));
+  const destinoPorId = new Map(lista_destino.map((destino) => [destino.id, destino]));
 
-  for (const { regra, destinoId } of relacionais) {
+  for (const { regra, destinoId } of lista_relacionamento) {
     if (!destinoId) continue;
 
     const destino = destinoPorId.get(destinoId);
     const mensagem =
       destino?.Entidade_id.toString() === regra.destinoId
-        ? problemaDoValor(regra, destinoId, dias(regra.chave), lerDados(destino!.dados))
+        ? problemaValor(regra, destinoId, listarDia(regra.chave), lerDados(destino!.dados))
         : `O registro escolhido em "${regra.rotulo}" não existe mais. Escolha outro.`;
 
-    if (mensagem) throw new ErroDeCampo(mensagem, { [regra.chave]: mensagem });
+    if (mensagem) throw new ErroCampo(mensagem, { [regra.chave]: mensagem });
   }
 
   return {
-    simples,
-    relacionais: relacionais.map(({ campoId, destinoId }) => ({ campoId, destinoId })),
-    campos,
-    rotulos: new Map(regras.map((regra) => [regra.chave, regra.rotulo])),
+    lista_valor,
+    lista_relacionamento: lista_relacionamento.map(({ campoId, destinoId }) => ({ campoId, destinoId })),
+    lista_campo,
+    rotuloPorChave: new Map(lista_regra.map((regra) => [regra.chave, regra.rotulo])),
   };
 }
 
 /** Converte os erros de uma transação de registro na resposta da action. */
-function respostaDeErro(erro: unknown, padrao: string): ResultadoRegistro {
-  if (erro instanceof ErroDeCampo) return { erro: erro.message, errosCampos: erro.errosCampos };
+function respostaErro(erro: unknown, padrao: string): ResultadoRegistro {
+  if (erro instanceof ErroCampo) return { erro: erro.message, erroPorChave: erro.erroPorChave };
   if (erro instanceof ErroIntegridade) return { erro: erro.message };
   if (violouUnicidade(erro)) return { erro: VALOR_REPETIDO };
-  if (conflitoDeConcorrencia(erro)) return { erro: MENSAGEM_CONFLITO };
+  if (conflitoConcorrencia(erro)) return { erro: MENSAGEM_CONFLITO };
 
   return { erro: padrao };
 }
 
-function atualizarTelas(areaId: bigint, entidadeId: bigint) {
+function atualizarTela(areaId: bigint, entidadeId: bigint) {
   revalidatePath(`/dashboard/areas/${areaId}/entidades/${entidadeId}`);
   revalidatePath(`/dashboard/areas/${areaId}`);
 }
 
 /** Cadastra um registro pela entidade e formulário informados. */
 export async function criarRegistro(entrada: unknown): Promise<ResultadoRegistro> {
-  const usuario = await verifySession();
+  const usuario = await verificarSessao();
 
   if (!usuario) return { erro: 'Sua sessão expirou. Entre novamente.' };
 
@@ -170,40 +172,42 @@ export async function criarRegistro(entrada: unknown): Promise<ResultadoRegistro
 
   if (!resultado.success || !entidadeId) return { erro: 'Dados inválidos.' };
 
-  const acesso = await papelNaEntidade(entidadeId, usuario.id);
+  const acesso = await papelEntidade(entidadeId, usuario.id);
 
-  if (!acesso || !podeEditarRegistros(acesso.papel)) return { erro: SEM_PERMISSAO };
+  if (!acesso || !podeEditarRegistro(acesso.papel)) return { erro: SEM_PERMISSAO };
 
   try {
     await emTransacao(async (tx) => {
       if (!(await travarEntidade(tx, entidadeId, 'compartilhada'))) throw new ErroIntegridade(SEM_PERMISSAO);
 
-      const gravacao = await validarGravacao(tx, entidadeId, resultado.data.Formulario_id, resultado.data.valores);
-      const { simples, relacionais } = gravacao;
-      const dados = Object.fromEntries(simples.filter(([, valor]) => valor !== null));
+      const gravacao = await validarGravacao(tx, entidadeId, resultado.data.Formulario_id, resultado.data.valorPorChave);
+      const { lista_valor, lista_relacionamento } = gravacao;
+      const dados = Object.fromEntries(lista_valor.filter(([, valor]) => valor !== null));
 
-      const { id } = await tx.registros.create({
+      const { id } = await tx.registro.create({
         data: {
           Entidade_id: entidadeId,
           dados: JSON.stringify(dados),
           Usuario_criador_id: usuario.id,
           Usuario_atualizador_id: usuario.id,
-          registros_relacionamentos_registros_relacionamentos_Registro_origem_idToregistros: {
-            create: relacionais.flatMap(({ campoId, destinoId }) => (destinoId ? [{ Campo_entidade_id: campoId, Registro_destino_id: destinoId }] : [])),
+          lista_relacionamento: {
+            create: lista_relacionamento.flatMap(({ campoId, destinoId }) =>
+              destinoId ? [{ Campo_entidade_id: campoId, Registro_destino_id: destinoId }] : []
+            ),
           },
         },
         select: { id: true },
       });
 
-      await gravarIndices(tx, id, dados, gravacao);
+      await gravarIndice(tx, id, dados, gravacao);
     });
   } catch (erro) {
     if (violouChaveEstrangeira(erro)) return { erro: DESTINO_SUMIU };
 
-    return respostaDeErro(erro, 'Não foi possível cadastrar o registro. Tente novamente.');
+    return respostaErro(erro, 'Não foi possível cadastrar o registro. Tente novamente.');
   }
 
-  atualizarTelas(acesso.areaId, entidadeId);
+  atualizarTela(acesso.areaId, entidadeId);
 
   return { ok: true };
 }
@@ -214,7 +218,7 @@ export async function criarRegistro(entrada: unknown): Promise<ResultadoRegistro
  * fora do formulário são preservados.
  */
 export async function editarRegistro(entrada: unknown): Promise<ResultadoRegistro> {
-  const usuario = await verifySession();
+  const usuario = await verificarSessao();
 
   if (!usuario) return { erro: 'Sua sessão expirou. Entre novamente.' };
 
@@ -223,50 +227,46 @@ export async function editarRegistro(entrada: unknown): Promise<ResultadoRegistr
 
   if (!resultado.success || !registroId) return { erro: 'Dados inválidos.' };
 
-  const registro = await prisma.registros.findUnique({ where: { id: registroId }, select: { Entidade_id: true } });
-  const acesso = registro ? await papelNaEntidade(registro.Entidade_id, usuario.id) : null;
+  const registro = await prisma.registro.findUnique({ where: { id: registroId }, select: { Entidade_id: true } });
+  const acesso = registro ? await papelEntidade(registro.Entidade_id, usuario.id) : null;
 
   // Inexistente e sem acesso respondem igual, para não revelar quais registros existem.
-  if (!registro || !acesso || !podeEditarRegistros(acesso.papel)) return { erro: SEM_PERMISSAO };
+  if (!registro || !acesso || !podeEditarRegistro(acesso.papel)) return { erro: SEM_PERMISSAO };
 
   try {
     await emTransacao(async (tx) => {
       await travarEntidade(tx, registro.Entidade_id, 'compartilhada');
 
       // Trava o registro: duas edições ao mesmo tempo (por formulários diferentes) não se sobrescrevem.
-      const [atual] = await tx.$queryRaw<{ dados: string }[]>`SELECT dados FROM registros WHERE id = ${registroId} FOR UPDATE`;
+      const [atual] = await tx.$queryRaw<{ dados: string }[]>`SELECT dados FROM registro WHERE id = ${registroId} FOR UPDATE`;
 
       if (!atual) throw new ErroIntegridade('Este registro foi excluído. Recarregue a página.');
 
       const dados = lerDados(atual.dados);
-      const salvo = await tx.registros.findUniqueOrThrow({
+      const salvo = await tx.registro.findUniqueOrThrow({
         where: { id: registroId },
-        select: {
-          criado_em: true,
-          atualizado_em: true,
-          registros_relacionamentos_registros_relacionamentos_Registro_origem_idToregistros: { select: { Campo_entidade_id: true, Registro_destino_id: true } },
-        },
+        select: { criado_em: true, atualizado_em: true, lista_relacionamento: { select: { Campo_entidade_id: true, Registro_destino_id: true } } },
       });
-      const vinculos = salvo.registros_relacionamentos_registros_relacionamentos_Registro_origem_idToregistros;
-      const gravacao = await validarGravacao(tx, registro.Entidade_id, resultado.data.Formulario_id, resultado.data.valores, {
+      const lista_vinculo = salvo.lista_relacionamento;
+      const gravacao = await validarGravacao(tx, registro.Entidade_id, resultado.data.Formulario_id, resultado.data.valorPorChave, {
         dados,
-        destinos: new Map(vinculos.map((vinculo) => [vinculo.Campo_entidade_id, vinculo.Registro_destino_id])),
-        dias: [hoje(salvo.criado_em), hoje(salvo.atualizado_em)],
+        destinoPorCampo: new Map(lista_vinculo.map((vinculo) => [vinculo.Campo_entidade_id, vinculo.Registro_destino_id])),
+        lista_dia: [hoje(salvo.criado_em), hoje(salvo.atualizado_em)],
       });
 
-      const { simples, relacionais } = gravacao;
+      const { lista_valor, lista_relacionamento } = gravacao;
 
-      for (const [chave, valor] of simples)
+      for (const [chave, valor] of lista_valor)
         if (valor === null) delete dados[chave];
         else dados[chave] = valor;
 
-      await tx.registros.update({ where: { id: registroId }, data: { dados: JSON.stringify(dados), Usuario_atualizador_id: usuario.id } });
-      await gravarIndices(tx, registroId, dados, gravacao);
-      await tx.registros_relacionamentos.deleteMany({
-        where: { Registro_origem_id: registroId, Campo_entidade_id: { in: relacionais.map(({ campoId }) => campoId) } },
+      await tx.registro.update({ where: { id: registroId }, data: { dados: JSON.stringify(dados), Usuario_atualizador_id: usuario.id } });
+      await gravarIndice(tx, registroId, dados, gravacao);
+      await tx.registro_relacionamento.deleteMany({
+        where: { Registro_origem_id: registroId, Campo_entidade_id: { in: lista_relacionamento.map(({ campoId }) => campoId) } },
       });
-      await tx.registros_relacionamentos.createMany({
-        data: relacionais.flatMap(({ campoId, destinoId }) =>
+      await tx.registro_relacionamento.createMany({
+        data: lista_relacionamento.flatMap(({ campoId, destinoId }) =>
           destinoId ? [{ Campo_entidade_id: campoId, Registro_origem_id: registroId, Registro_destino_id: destinoId }] : []
         ),
       });
@@ -274,10 +274,10 @@ export async function editarRegistro(entrada: unknown): Promise<ResultadoRegistr
   } catch (erro) {
     if (violouChaveEstrangeira(erro)) return { erro: DESTINO_SUMIU };
 
-    return respostaDeErro(erro, 'Não foi possível salvar o registro. Tente novamente.');
+    return respostaErro(erro, 'Não foi possível salvar o registro. Tente novamente.');
   }
 
-  atualizarTelas(acesso.areaId, registro.Entidade_id);
+  atualizarTela(acesso.areaId, registro.Entidade_id);
 
   return { ok: true };
 }
@@ -289,45 +289,45 @@ export async function editarRegistro(entrada: unknown): Promise<ResultadoRegistr
  * simultâneas.
  */
 export async function excluirRegistro(registroIdTexto: unknown): Promise<ResultadoRegistro> {
-  const usuario = await verifySession();
+  const usuario = await verificarSessao();
 
   if (!usuario) return { erro: 'Sua sessão expirou. Entre novamente.' };
 
   const registroId = parseId(registroIdTexto);
-  const registro = registroId ? await prisma.registros.findUnique({ where: { id: registroId }, select: { Entidade_id: true } }) : null;
-  const acesso = registro ? await papelNaEntidade(registro.Entidade_id, usuario.id) : null;
+  const registro = registroId ? await prisma.registro.findUnique({ where: { id: registroId }, select: { Entidade_id: true } }) : null;
+  const acesso = registro ? await papelEntidade(registro.Entidade_id, usuario.id) : null;
 
   // Inexistente e sem acesso respondem igual, para não revelar quais registros existem.
-  if (!registro || !acesso || !podeEditarRegistros(acesso.papel)) return { erro: SEM_PERMISSAO };
+  if (!registro || !acesso || !podeEditarRegistro(acesso.papel)) return { erro: SEM_PERMISSAO };
 
   const entidadeId = registro.Entidade_id;
-  const bloqueio = (referencias: string) => `Não é possível excluir: ${referencias} para este registro. Remova esses vínculos antes.`;
+  const bloqueio = (descricao: string) => `Não é possível excluir: ${descricao} para este registro. Remova esses vínculos antes.`;
 
   try {
     await emTransacao(async (tx) => {
       await travarEntidade(tx, entidadeId, 'compartilhada');
 
-      const referencias = await referenciasExternasAoRegistro(tx, registroId!, entidadeId);
+      const lista_referencia = await listarReferenciaRegistro(tx, registroId!, entidadeId);
 
-      if (referencias.length) throw new ErroIntegridade(bloqueio(descreverReferencias(referencias)));
+      if (lista_referencia.length) throw new ErroIntegridade(bloqueio(descreverReferencia(lista_referencia)));
 
       // Vínculos vindos da própria entidade (inclusive do registro para si mesmo) saem junto.
-      await tx.registros_relacionamentos.deleteMany({ where: { Registro_destino_id: registroId!, campos_entidade: { Entidade_id: entidadeId } } });
-      await tx.registros.delete({ where: { id: registroId! } });
+      await tx.registro_relacionamento.deleteMany({ where: { Registro_destino_id: registroId!, campo_entidade: { Entidade_id: entidadeId } } });
+      await tx.registro.delete({ where: { id: registroId! } });
     });
   } catch (erro) {
     // Um vínculo de outra entidade surgiu entre a verificação e a exclusão: o banco recusou.
     if (violouChaveEstrangeira(erro)) return { erro: bloqueio('registros de outras entidades apontam') };
 
-    return respostaDeErro(erro, 'Não foi possível excluir o registro. Tente novamente.');
+    return respostaErro(erro, 'Não foi possível excluir o registro. Tente novamente.');
   }
 
-  atualizarTelas(acesso.areaId, entidadeId);
+  atualizarTela(acesso.areaId, entidadeId);
 
   return { ok: true };
 }
 
-export type ResultadoExclusaoEmMassa = { erro: string } | { excluidos: number; bloqueados: number; aviso: string | null };
+export type ResultadoExclusao = { erro: string } | { totalExcluido: number; totalBloqueado: number; aviso: string | null };
 
 /** Registros apagados por comando (evita listas `IN` enormes). */
 const PEDACO_EXCLUSAO = 2_000;
@@ -341,68 +341,68 @@ const PEDACO_EXCLUSAO = 2_000;
  * Na seleção "todos que atendem aos filtros", os registros são recalculados aqui; se o número
  * não for o que a pessoa viu, nada é excluído.
  */
-export async function excluirRegistros(entidadeIdTexto: unknown, selecaoBruta: unknown): Promise<ResultadoExclusaoEmMassa> {
-  const usuario = await verifySession();
+export async function excluirListaRegistro(entidadeIdTexto: unknown, selecaoBruta: unknown): Promise<ResultadoExclusao> {
+  const usuario = await verificarSessao();
 
   if (!usuario) return { erro: 'Sua sessão expirou. Entre novamente.' };
 
   const entidadeId = parseId(entidadeIdTexto);
-  const acesso = entidadeId ? await papelNaEntidade(entidadeId, usuario.id) : null;
+  const acesso = entidadeId ? await papelEntidade(entidadeId, usuario.id) : null;
 
-  if (!entidadeId || !acesso || !podeEditarRegistros(acesso.papel)) return { erro: SEM_PERMISSAO };
+  if (!entidadeId || !acesso || !podeEditarRegistro(acesso.papel)) return { erro: SEM_PERMISSAO };
 
   const selecao = selecaoSchema.safeParse(selecaoBruta);
 
   if (!selecao.success) return { erro: selecao.error.issues[0]?.message ?? 'Seleção inválida.' };
 
-  let resultado: { excluidos: number; bloqueados: number; aviso: string | null };
+  let resultado: { totalExcluido: number; totalBloqueado: number; aviso: string | null };
 
   try {
     resultado = await emTransacao(
       async (tx) => {
         if (!(await travarEntidade(tx, entidadeId, 'compartilhada'))) throw new ErroIntegridade(SEM_PERMISSAO);
 
-        const campos = await camposDaEntidade(entidadeId, tx);
-        const { ids, mudou } = await idsDaSelecao(tx, entidadeId, campos, selecao.data);
+        const lista_campo = await listarCampo(entidadeId, tx);
+        const { lista_id, mudou } = await resolverSelecao(tx, entidadeId, lista_campo, selecao.data);
 
         if (mudou)
           throw new ErroIntegridade('Os registros que atendem aos filtros mudaram desde a seleção. Confira a tabela e tente de novo; nada foi excluído.');
 
-        if (!ids.length) throw new ErroIntegridade('Nenhum dos registros selecionados existe mais.');
+        if (!lista_id.length) throw new ErroIntegridade('Nenhum dos registros selecionados existe mais.');
 
         // Referenciados por outras entidades (todos os vínculos, inclusive de campos ocultos).
-        const bloqueados = new Set<bigint>();
+        const lista_id_bloqueado = new Set<bigint>();
         const porEntidade = new Map<string, Set<bigint>>();
 
-        for (let inicio = 0; inicio < ids.length; inicio += PEDACO_EXCLUSAO) {
-          const vinculos = await tx.$queryRaw<{ origem: bigint; destino: bigint; entidade: string }[]>`
+        for (let inicio = 0; inicio < lista_id.length; inicio += PEDACO_EXCLUSAO) {
+          const lista_vinculo = await tx.$queryRaw<{ origem: bigint; destino: bigint; entidade: string }[]>`
             SELECT rr.Registro_origem_id AS origem, rr.Registro_destino_id AS destino, e.nome AS entidade
-            FROM registros_relacionamentos rr
-            JOIN campos_entidade c ON c.id = rr.Campo_entidade_id
-            JOIN entidades e ON e.id = c.Entidade_id
-            WHERE rr.Registro_destino_id IN (${Prisma.join(ids.slice(inicio, inicio + PEDACO_EXCLUSAO))}) AND c.Entidade_id <> ${entidadeId}`;
+            FROM registro_relacionamento rr
+            JOIN campo_entidade c ON c.id = rr.Campo_entidade_id
+            JOIN entidade e ON e.id = c.Entidade_id
+            WHERE rr.Registro_destino_id IN (${Prisma.join(lista_id.slice(inicio, inicio + PEDACO_EXCLUSAO))}) AND c.Entidade_id <> ${entidadeId}`;
 
-          for (const vinculo of vinculos) {
-            bloqueados.add(BigInt(vinculo.destino));
+          for (const vinculo of lista_vinculo) {
+            lista_id_bloqueado.add(BigInt(vinculo.destino));
             porEntidade.set(vinculo.entidade, (porEntidade.get(vinculo.entidade) ?? new Set()).add(BigInt(vinculo.origem)));
           }
         }
 
-        const apagar = ids.filter((id) => !bloqueados.has(id));
+        const lista_id_excluir = lista_id.filter((id) => !lista_id_bloqueado.has(id));
 
-        for (let inicio = 0; inicio < apagar.length; inicio += PEDACO_EXCLUSAO) {
-          const pedaco = apagar.slice(inicio, inicio + PEDACO_EXCLUSAO);
+        for (let inicio = 0; inicio < lista_id_excluir.length; inicio += PEDACO_EXCLUSAO) {
+          const pedaco = lista_id_excluir.slice(inicio, inicio + PEDACO_EXCLUSAO);
 
-          await tx.registros_relacionamentos.deleteMany({ where: { Registro_destino_id: { in: pedaco }, campos_entidade: { Entidade_id: entidadeId } } });
-          await tx.registros.deleteMany({ where: { id: { in: pedaco }, Entidade_id: entidadeId } });
+          await tx.registro_relacionamento.deleteMany({ where: { Registro_destino_id: { in: pedaco }, campo_entidade: { Entidade_id: entidadeId } } });
+          await tx.registro.deleteMany({ where: { id: { in: pedaco }, Entidade_id: entidadeId } });
         }
 
-        const referencias = [...porEntidade].map(([entidade, origens]) => ({ entidade, total: origens.size }));
-        const aviso = bloqueados.size
-          ? `${bloqueados.size} ${bloqueados.size === 1 ? 'registro não foi excluído' : 'registros não foram excluídos'}: ${descreverReferencias(referencias)} para ${bloqueados.size === 1 ? 'ele' : 'eles'}.`
+        const lista_referencia = [...porEntidade].map(([entidade, lista_origem]) => ({ entidade, total: lista_origem.size }));
+        const aviso = lista_id_bloqueado.size
+          ? `${lista_id_bloqueado.size} ${lista_id_bloqueado.size === 1 ? 'registro não foi excluído' : 'registros não foram excluídos'}: ${descreverReferencia(lista_referencia)} para ${lista_id_bloqueado.size === 1 ? 'ele' : 'eles'}.`
           : null;
 
-        return { excluidos: apagar.length, bloqueados: bloqueados.size, aviso };
+        return { totalExcluido: lista_id_excluir.length, totalBloqueado: lista_id_bloqueado.size, aviso };
       },
       // Milhares de registros podem levar mais que os 5 s padrão de uma transação.
       { tempoLimite: 120_000 }
@@ -410,10 +410,10 @@ export async function excluirRegistros(entidadeIdTexto: unknown, selecaoBruta: u
   } catch (erro) {
     if (violouChaveEstrangeira(erro)) return { erro: 'Um dos registros passou a ser referenciado durante a exclusão. Nada foi excluído; tente de novo.' };
 
-    return respostaDeErro(erro, 'Não foi possível excluir os registros. Tente novamente.') as { erro: string };
+    return respostaErro(erro, 'Não foi possível excluir os registros. Tente novamente.') as { erro: string };
   }
 
-  atualizarTelas(acesso.areaId, entidadeId);
+  atualizarTela(acesso.areaId, entidadeId);
 
   return resultado;
 }

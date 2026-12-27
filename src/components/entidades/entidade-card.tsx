@@ -2,12 +2,12 @@ import { Badge } from '@/components/ui/badge';
 import { ArrowRightIcon, SheetIcon } from 'lucide-react';
 import Link from 'next/link';
 
-type Props = { href: string; nome: string; descricao: string | null; totalRegistros: number; totalCampos: number; relacionadas: string[] };
+type Props = { href: string; nome: string; descricao: string | null; totalRegistro: number; totalCampo: number; lista_relacionada: string[] };
 
 const plural = (total: number, singular: string, plural: string) => `${total} ${total === 1 ? singular : plural}`;
 
 /** Cartão de entidade no estilo "planilha": abre a tela de dados da entidade. */
-export function EntidadeCard({ href, nome, descricao, totalRegistros, totalCampos, relacionadas }: Props) {
+export function EntidadeCard({ href, nome, descricao, totalRegistro, totalCampo, lista_relacionada }: Props) {
   return (
     <Link
       href={href}
@@ -19,15 +19,15 @@ export function EntidadeCard({ href, nome, descricao, totalRegistros, totalCampo
         <div className="min-w-0 flex-1">
           <p className="truncate font-medium">{nome}</p>
           <p className="text-muted-foreground text-xs">
-            {plural(totalRegistros, 'registro', 'registros')} · {plural(totalCampos, 'campo', 'campos')}
+            {plural(totalRegistro, 'registro', 'registros')} · {plural(totalCampo, 'campo', 'campos')}
           </p>
         </div>
         <ArrowRightIcon className="text-muted-foreground size-4 shrink-0 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
       </div>
       {descricao && <p className="text-muted-foreground line-clamp-2 text-sm">{descricao}</p>}
-      {relacionadas.length > 0 && (
+      {lista_relacionada.length > 0 && (
         <div className="flex flex-wrap gap-1">
-          {relacionadas.map((relacionada) => (
+          {lista_relacionada.map((relacionada) => (
             <Badge key={relacionada} variant="outline">
               → {relacionada}
             </Badge>

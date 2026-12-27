@@ -112,21 +112,21 @@ src/
 ## Modelo de dados
 
 - **Definição dos dados:**
-  - `entidades`;
-  - `campos_entidade`, em que a `chave` UUID identifica o campo.
+  - `entidade`;
+  - `campo_entidade`, em que a `chave` UUID identifica o campo.
 - **Apresentação:**
-  - `formularios`;
-  - `campos_formulario`, que guarda rótulo, linha, ordem e largura.
+  - `formulario`;
+  - `campo_formulario`, que guarda rótulo, linha, ordem e largura.
 - **Dados:**
-  - `registros`, com os valores em JSON indexados pela chave do campo;
-  - `registros_relacionamentos`, com os vínculos entre registros pelo ID;
-  - `registros_indices`, com a cópia indexável dos valores de campos únicos ou indexados.
+  - `registro`, com os valores em JSON indexados pela chave do campo;
+  - `registro_relacionamento`, com os vínculos entre registros pelo ID;
+  - `registro_indice`, com a cópia indexável dos valores de campos únicos ou indexados.
 - **Acesso:**
-  - `espacos_trabalho`;
-  - `membros_espaco`;
-  - `compartilhamentos_entidade`;
-  - `compartilhamentos_formulario`;
-  - `sessoes`.
+  - `espaco_trabalho`;
+  - `membro_espaco`;
+  - `compartilhamento_entidade`;
+  - `compartilhamento_formulario`;
+  - `sessao`.
 
 ### Migrações de dados
 

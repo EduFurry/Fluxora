@@ -1,12 +1,12 @@
 import 'server-only';
 
-import { registrosCompletos, type RegistroCompleto } from '@/lib/consulta-registros';
+import { lerRegistroCompleto, type RegistroCompleto } from '@/lib/consulta-registros';
 import { hoje, horaLocalComoUtc } from '@/lib/datas';
-import { casasDoCampo, formatarValor } from '@/lib/formatos';
+import { casasCampo, formatarValor } from '@/lib/formatos';
 import { formatarDataHora } from '@/lib/helpers';
 import type { CampoEntidade } from '@/lib/registros';
-import { ehData, ehNumerico, SIMBOLOS_MOEDA, type FormatoCampo, type TipoCampo } from '@/lib/schemas/entidades';
-import { CORES_EXCEL, regraDaCelula, type RegraFormatacao } from '@/lib/schemas/formatacao';
+import { ehData, ehNumerico, SIMBOLO_MOEDA, type FormatoCampo, type TipoCampo } from '@/lib/schemas/entidades';
+import { COR_EXCEL, regraCelula, type RegraFormatacao } from '@/lib/schemas/formatacao';
 import type { FormatoExportacao } from '@/lib/schemas/selecao';
 import ExcelJS from 'exceljs';
 import { PassThrough, Readable } from 'node:stream';
@@ -19,14 +19,14 @@ import { PassThrough, Readable } from 'node:stream';
 
 export type ColunaExportada = { chave: string; nome: string; tipo: TipoCampo; formato: FormatoCampo };
 
-type Opcoes = {
+type Opcao = {
   formato: FormatoExportacao;
   divisor: string;
   nomeEntidade: string;
-  colunas: ColunaExportada[];
-  campos: CampoEntidade[];
-  ids: bigint[];
-  regras: RegraFormatacao[];
+  lista_coluna: ColunaExportada[];
+  lista_campo: CampoEntidade[];
+  lista_id: bigint[];
+  lista_regra: RegraFormatacao[];
 };
 
 const CABECALHO_CADASTRO = 'Cadastrado em';
@@ -36,11 +36,11 @@ const CABECALHO_AUTOR = 'Atualizado por';
 const vazio = (valor: unknown) => valor === null || valor === undefined || valor === '';
 
 /** Valor de exibição de um relacionamento (nome do registro) ou do campo. */
-const valorDaColuna = (coluna: ColunaExportada, registro: RegistroCompleto) =>
-  coluna.tipo === 'relacionamento' ? registro.relacionamentos[coluna.chave]?.rotulo : registro.valores[coluna.chave];
+const valorColuna = (coluna: ColunaExportada, registro: RegistroCompleto) =>
+  coluna.tipo === 'relacionamento' ? registro.relacionamentoPorChave[coluna.chave]?.rotulo : registro.valorPorChave[coluna.chave];
 
 /** Nome do arquivo: entidade sem acentos nem símbolos + data de hoje. */
-export function nomeDoArquivo(nomeEntidade: string, formato: FormatoExportacao) {
+export function nomeArquivo(nomeEntidade: string, formato: FormatoExportacao) {
   const base =
     nomeEntidade
       .normalize('NFD')
@@ -52,17 +52,17 @@ export function nomeDoArquivo(nomeEntidade: string, formato: FormatoExportacao) 
   return `${base}-${hoje()}.${formato}`;
 }
 
-export const TIPOS_CONTEUDO: Record<FormatoExportacao, string> = {
+export const TIPO_CONTEUDO: Record<FormatoExportacao, string> = {
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   csv: 'text/csv; charset=utf-8',
   json: 'application/json; charset=utf-8',
 };
 
 /** Gera o arquivo como um fluxo, pronto para o corpo da resposta. */
-export function exportar(opcoes: Opcoes): ReadableStream<Uint8Array> {
-  if (opcoes.formato === 'xlsx') return excel(opcoes);
+export function exportar(opcao: Opcao): ReadableStream<Uint8Array> {
+  if (opcao.formato === 'xlsx') return excel(opcao);
 
-  const gerador = opcoes.formato === 'csv' ? csv(opcoes) : json(opcoes);
+  const gerador = opcao.formato === 'csv' ? csv(opcao) : json(opcao);
   const codificador = new TextEncoder();
 
   return new ReadableStream({
@@ -86,7 +86,7 @@ export function exportar(opcoes: Opcoes): ReadableStream<Uint8Array> {
  * a planilha somar) e percentual com "%". Textos que começam com = + - @ ganham
  * um apóstrofo, para a planilha não executá-los como fórmula.
  */
-async function* csv({ divisor, colunas, campos, ids }: Opcoes) {
+async function* csv({ divisor, lista_coluna, lista_campo, lista_id }: Opcao) {
   const virgulaDecimal = divisor !== ',';
   const celula = (texto: string) => (/["\r\n]/.test(texto) || texto.includes(divisor) ? `"${texto.replace(/"/g, '""')}"` : texto);
   const texto = (valor: string) => celula(/^[=+\-@\t\r]/.test(valor) ? `'${valor}` : valor);
@@ -106,16 +106,18 @@ async function* csv({ divisor, colunas, campos, ids }: Opcoes) {
   }
 
   yield (
-    '\uFEFF' + ['ID', ...colunas.map((coluna) => coluna.nome), CABECALHO_CADASTRO, CABECALHO_ATUALIZACAO, CABECALHO_AUTOR].map(texto).join(divisor) + '\r\n'
+    '\uFEFF' +
+    ['ID', ...lista_coluna.map((coluna) => coluna.nome), CABECALHO_CADASTRO, CABECALHO_ATUALIZACAO, CABECALHO_AUTOR].map(texto).join(divisor) +
+    '\r\n'
   );
 
-  for await (const pedaco of registrosCompletos(ids, campos))
+  for await (const pedaco of lerRegistroCompleto(lista_id, lista_campo))
     yield (
       pedaco
         .map((registro) =>
           [
             String(registro.id),
-            ...colunas.map((coluna) => formatar(coluna, valorDaColuna(coluna, registro))),
+            ...lista_coluna.map((coluna) => formatar(coluna, valorColuna(coluna, registro))),
             celula(formatarDataHora(registro.criado_em)),
             celula(formatarDataHora(registro.atualizado_em)),
             texto(registro.atualizado_por),
@@ -128,13 +130,13 @@ async function* csv({ divisor, colunas, campos, ids }: Opcoes) {
 // ---------------------------------------------------------------- JSON
 
 /** Lista de objetos com os rótulos das colunas; relacionamentos viram `{ id, nome }`. */
-async function* json({ colunas, campos, ids }: Opcoes) {
+async function* json({ lista_coluna, lista_campo, lista_id }: Opcao) {
   // Rótulos repetidos (dois campos com o mesmo rótulo no formulário) ganham um número.
-  const usados = new Map<string, number>();
-  const nomes = ['ID', ...colunas.map((coluna) => coluna.nome), CABECALHO_CADASTRO, CABECALHO_ATUALIZACAO, CABECALHO_AUTOR].map((nome) => {
-    const vezes = (usados.get(nome) ?? 0) + 1;
+  const usoPorNome = new Map<string, number>();
+  const lista_nome = ['ID', ...lista_coluna.map((coluna) => coluna.nome), CABECALHO_CADASTRO, CABECALHO_ATUALIZACAO, CABECALHO_AUTOR].map((nome) => {
+    const vezes = (usoPorNome.get(nome) ?? 0) + 1;
 
-    usados.set(nome, vezes);
+    usoPorNome.set(nome, vezes);
 
     return vezes > 1 ? `${nome} (${vezes})` : nome;
   });
@@ -142,14 +144,14 @@ async function* json({ colunas, campos, ids }: Opcoes) {
 
   yield '[';
 
-  for await (const pedaco of registrosCompletos(ids, campos))
+  for await (const pedaco of lerRegistroCompleto(lista_id, lista_campo))
     for (const registro of pedaco) {
-      const valores = [
+      const lista_valor = [
         registro.id.toString(),
-        ...colunas.map((coluna) => {
-          if (coluna.tipo !== 'relacionamento') return registro.valores[coluna.chave] ?? null;
+        ...lista_coluna.map((coluna) => {
+          if (coluna.tipo !== 'relacionamento') return registro.valorPorChave[coluna.chave] ?? null;
 
-          const relacionado = registro.relacionamentos[coluna.chave];
+          const relacionado = registro.relacionamentoPorChave[coluna.chave];
 
           return relacionado ? { id: relacionado.id, nome: relacionado.rotulo } : null;
         }),
@@ -158,7 +160,7 @@ async function* json({ colunas, campos, ids }: Opcoes) {
         registro.atualizado_por,
       ];
 
-      yield (primeiro ? '\n  ' : ',\n  ') + JSON.stringify(Object.fromEntries(nomes.map((nome, i) => [nome, valores[i]])));
+      yield (primeiro ? '\n  ' : ',\n  ') + JSON.stringify(Object.fromEntries(lista_nome.map((nome, i) => [nome, lista_valor[i]])));
       primeiro = false;
     }
 
@@ -168,22 +170,22 @@ async function* json({ colunas, campos, ids }: Opcoes) {
 // ---------------------------------------------------------------- Excel
 
 /** Nome de aba válido no Excel: até 31 caracteres, sem : \ / ? * [ ]. */
-const nomeDaAba = (nome: string) => nome.replace(/[:\\/?*[\]]/g, ' ').slice(0, 31) || 'Registros';
+const nomeAba = (nome: string) => nome.replace(/[:\\/?*[\]]/g, ' ').slice(0, 31) || 'Registros';
 
 /** Data (com ou sem hora) como data de planilha: a planilha não tem fuso, então a hora local vai como se fosse UTC. */
-const dataDaPlanilha = (texto: string) => new Date(texto.includes('T') ? `${texto}:00Z` : `${texto}T00:00:00Z`);
+const dataPlanilha = (texto: string) => new Date(texto.includes('T') ? `${texto}:00Z` : `${texto}T00:00:00Z`);
 
 /** Formato numérico da coluna no Excel, igual ao da tabela (símbolo da moeda, %, casas decimais). */
-function formatoDaColuna({ tipo, formato }: ColunaExportada): string | undefined {
+function formatoColuna({ tipo, formato }: ColunaExportada): string | undefined {
   if (tipo === 'data') return 'dd/mm/yyyy';
   if (tipo === 'data_hora') return 'dd/mm/yyyy hh:mm';
   if (!ehNumerico(tipo)) return undefined;
 
   // Percentual sem casas fixas usa 2: com casas opcionais o Excel mostraria "15,%".
-  const casas = casasDoCampo(tipo, formato) ?? (tipo === 'percentual' ? 2 : null);
+  const casas = casasCampo(tipo, formato) ?? (tipo === 'percentual' ? 2 : null);
   const numero = `#,##0${casas === null ? '.##########' : casas ? `.${'0'.repeat(casas)}` : ''}`;
 
-  if (tipo === 'moeda') return `"${SIMBOLOS_MOEDA[formato.moeda]}" ${numero}`;
+  if (tipo === 'moeda') return `"${SIMBOLO_MOEDA[formato.moeda]}" ${numero}`;
 
   return tipo === 'percentual' ? `${numero}%` : numero;
 }
@@ -192,25 +194,25 @@ function formatoDaColuna({ tipo, formato }: ColunaExportada): string | undefined
  * Planilha com tipos de verdade (números, datas) e a formatação condicional da tabela já
  * aplicada nas células (as cores que a pessoa vê na tela, avaliadas no momento da exportação).
  */
-function excel({ nomeEntidade, colunas, campos, ids, regras }: Opcoes): ReadableStream<Uint8Array> {
+function excel({ nomeEntidade, lista_coluna, lista_campo, lista_id, lista_regra }: Opcao): ReadableStream<Uint8Array> {
   const saida = new PassThrough();
   const planilha = new ExcelJS.stream.xlsx.WorkbookWriter({ stream: saida, useStyles: true, useSharedStrings: false });
-  const aba = planilha.addWorksheet(nomeDaAba(nomeEntidade), { views: [{ state: 'frozen', ySplit: 1 }] });
-  const regrasPorChave = Map.groupBy(regras, (regra) => regra.chave);
+  const aba = planilha.addWorksheet(nomeAba(nomeEntidade), { views: [{ state: 'frozen', ySplit: 1 }] });
+  const regraPorChave = Map.groupBy(lista_regra, (regra) => regra.chave);
   const hojeTexto = hoje();
 
   aba.columns = [
     { header: 'ID', width: 10 },
-    ...colunas.map((coluna) => ({
+    ...lista_coluna.map((coluna) => ({
       header: coluna.nome,
       width: Math.min(50, Math.max(12, coluna.nome.length + 4, coluna.tipo === 'texto_longo' ? 40 : 0)),
-      style: formatoDaColuna(coluna) ? { numFmt: formatoDaColuna(coluna) } : {},
+      style: formatoColuna(coluna) ? { numFmt: formatoColuna(coluna) } : {},
     })),
     { header: CABECALHO_CADASTRO, width: 18, style: { numFmt: 'dd/mm/yyyy hh:mm' } },
     { header: CABECALHO_ATUALIZACAO, width: 18, style: { numFmt: 'dd/mm/yyyy hh:mm' } },
     { header: CABECALHO_AUTOR, width: 24 },
   ];
-  aba.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: colunas.length + 4 } };
+  aba.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: lista_coluna.length + 4 } };
 
   const cabecalho = aba.getRow(1);
 
@@ -219,15 +221,15 @@ function excel({ nomeEntidade, colunas, campos, ids, regras }: Opcoes): Readable
   cabecalho.commit();
 
   async function escrever() {
-    for await (const pedaco of registrosCompletos(ids, campos))
+    for await (const pedaco of lerRegistroCompleto(lista_id, lista_campo))
       for (const registro of pedaco) {
         const linha = aba.addRow([
           Number(registro.id),
-          ...colunas.map((coluna) => {
-            const valor = valorDaColuna(coluna, registro);
+          ...lista_coluna.map((coluna) => {
+            const valor = valorColuna(coluna, registro);
 
             if (vazio(valor)) return null;
-            if (ehData(coluna.tipo)) return dataDaPlanilha(String(valor));
+            if (ehData(coluna.tipo)) return dataPlanilha(String(valor));
             if (coluna.tipo === 'booleano') return valor === true ? 'Sim' : 'Não';
 
             // No Excel, 15% é o número 0,15 (toPrecision tira o resíduo da divisão).
@@ -241,12 +243,12 @@ function excel({ nomeEntidade, colunas, campos, ids, regras }: Opcoes): Readable
           registro.atualizado_por,
         ]);
 
-        colunas.forEach((coluna, i) => {
-          const regra = regraDaCelula(regrasPorChave.get(coluna.chave), coluna.tipo, valorDaColuna(coluna, registro), hojeTexto);
+        lista_coluna.forEach((coluna, i) => {
+          const regra = regraCelula(regraPorChave.get(coluna.chave), coluna.tipo, valorColuna(coluna, registro), hojeTexto);
 
           if (!regra) return;
 
-          const cor = CORES_EXCEL[regra.cor];
+          const cor = COR_EXCEL[regra.cor];
           const celula = linha.getCell(i + 2);
 
           celula.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: `FF${cor.fundo}` } };

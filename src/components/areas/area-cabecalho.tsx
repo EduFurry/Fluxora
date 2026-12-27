@@ -7,7 +7,7 @@ type Props = { areaId: bigint; nome: string; descricao: string | null; papel: Pa
 
 /** Título da área de trabalho + abas de navegação (Entidades, Formulários). */
 export function AreaCabecalho({ areaId, nome, descricao, papel, abaAtiva }: Props) {
-  const abas = [
+  const lista_aba = [
     { chave: 'entidades', titulo: 'Entidades', href: `/dashboard/areas/${areaId}` },
     { chave: 'formularios', titulo: 'Formulários', href: `/dashboard/areas/${areaId}/formularios` },
   ] as const;
@@ -23,7 +23,7 @@ export function AreaCabecalho({ areaId, nome, descricao, papel, abaAtiva }: Prop
       </div>
 
       <nav className="flex gap-1 border-b" aria-label="Seções da área">
-        {abas.map((aba) => (
+        {lista_aba.map((aba) => (
           <Link
             key={aba.chave}
             href={aba.href}

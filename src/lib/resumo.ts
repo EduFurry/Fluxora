@@ -3,11 +3,11 @@ import { ehData, type FormatoCampo, type TipoCampo } from '@/lib/schemas/entidad
 
 /** Linha de resumo da tabela, como a barra de status do Excel. */
 
-export const FUNCOES_RESUMO = ['nenhum', 'soma', 'media', 'mediana', 'minimo', 'maximo', 'contagem', 'unicos', 'vazios', 'sim', 'nao'] as const;
+export const LISTA_FUNCAO_RESUMO = ['nenhum', 'soma', 'media', 'mediana', 'minimo', 'maximo', 'contagem', 'unicos', 'vazios', 'sim', 'nao'] as const;
 
-export type FuncaoResumo = (typeof FUNCOES_RESUMO)[number];
+export type FuncaoResumo = (typeof LISTA_FUNCAO_RESUMO)[number];
 
-export const ROTULOS_RESUMO: Record<FuncaoResumo, string> = {
+export const ROTULO_RESUMO: Record<FuncaoResumo, string> = {
   nenhum: 'Nenhum',
   soma: 'Soma',
   media: 'Média',
@@ -21,7 +21,7 @@ export const ROTULOS_RESUMO: Record<FuncaoResumo, string> = {
   nao: 'Qtd. de Não',
 };
 
-export const RESUMOS_POR_TIPO: Record<TipoCampo, FuncaoResumo[]> = {
+export const RESUMO_POR_TIPO: Record<TipoCampo, FuncaoResumo[]> = {
   numero: ['nenhum', 'soma', 'media', 'mediana', 'minimo', 'maximo', 'contagem', 'unicos', 'vazios'],
   moeda: ['nenhum', 'soma', 'media', 'mediana', 'minimo', 'maximo', 'contagem', 'unicos', 'vazios'],
   percentual: ['nenhum', 'soma', 'media', 'mediana', 'minimo', 'maximo', 'contagem', 'unicos', 'vazios'],
@@ -48,59 +48,59 @@ const vazio = (valor: unknown) => valor === null || valor === undefined || valor
 const arredondar = (numero: number) => Number(numero.toPrecision(15));
 
 /**
- * Calcula o resumo de uma coluna. `valores` traz o valor de cada linha (o ID do registro
+ * Calcula o resumo de uma coluna. `lista_valor` traz o valor de cada linha (o ID do registro
  * escolhido, nos relacionamentos). Retorna o texto pronto para exibir, ou `null` sem resumo.
  */
-export function resumir(funcao: FuncaoResumo, tipo: TipoCampo, valores: unknown[], formato: FormatoCampo): string | null {
+export function resumir(funcao: FuncaoResumo, tipo: TipoCampo, lista_valor: unknown[], formato: FormatoCampo): string | null {
   /** Soma e extremos saem exatos; médias, com até 4 casas. Ambos no formato da coluna (R$, %, casas). */
   const exato = (numero: number) => formatarNumero(tipo, numero, formato);
   const decimal = (numero: number) => formatarNumero(tipo, numero, formato, 4);
 
   if (funcao === 'nenhum') return null;
 
-  const preenchidos = valores.filter((valor) => !vazio(valor));
+  const lista_preenchido = lista_valor.filter((valor) => !vazio(valor));
 
   switch (funcao) {
     case 'contagem':
-      return inteiro.format(preenchidos.length);
+      return inteiro.format(lista_preenchido.length);
     case 'vazios':
-      return inteiro.format(valores.length - preenchidos.length);
+      return inteiro.format(lista_valor.length - lista_preenchido.length);
     case 'unicos':
-      return inteiro.format(new Set(preenchidos.map((valor) => (typeof valor === 'string' ? valor.toLocaleLowerCase('pt-BR') : String(valor)))).size);
+      return inteiro.format(new Set(lista_preenchido.map((valor) => (typeof valor === 'string' ? valor.toLocaleLowerCase('pt-BR') : String(valor)))).size);
     case 'sim':
-      return inteiro.format(valores.filter((valor) => valor === true).length);
+      return inteiro.format(lista_valor.filter((valor) => valor === true).length);
     case 'nao':
-      return inteiro.format(valores.filter((valor) => valor === false).length);
+      return inteiro.format(lista_valor.filter((valor) => valor === false).length);
   }
 
   if (ehData(tipo)) {
-    const datas = preenchidos.map(String).sort();
+    const lista_data = lista_preenchido.map(String).sort();
 
-    if (!datas.length) return '—';
+    if (!lista_data.length) return '—';
 
-    return formatarValor(tipo, funcao === 'minimo' ? datas[0] : datas[datas.length - 1], formato);
+    return formatarValor(tipo, funcao === 'minimo' ? lista_data[0] : lista_data[lista_data.length - 1], formato);
   }
 
-  const numeros = preenchidos.filter((valor): valor is number => typeof valor === 'number');
+  const lista_numero = lista_preenchido.filter((valor): valor is number => typeof valor === 'number');
 
-  if (!numeros.length) return '—';
+  if (!lista_numero.length) return '—';
 
   switch (funcao) {
     case 'soma':
-      return exato(arredondar(numeros.reduce((soma, numero) => soma + numero, 0)));
+      return exato(arredondar(lista_numero.reduce((soma, numero) => soma + numero, 0)));
     case 'media':
-      return decimal(numeros.reduce((soma, numero) => soma + numero, 0) / numeros.length);
+      return decimal(lista_numero.reduce((soma, numero) => soma + numero, 0) / lista_numero.length);
     case 'mediana': {
-      const ordenados = [...numeros].sort((a, b) => a - b);
-      const meio = Math.floor(ordenados.length / 2);
+      const lista_ordenado = [...lista_numero].sort((a, b) => a - b);
+      const meio = Math.floor(lista_ordenado.length / 2);
 
-      return decimal(ordenados.length % 2 ? ordenados[meio] : (ordenados[meio - 1] + ordenados[meio]) / 2);
+      return decimal(lista_ordenado.length % 2 ? lista_ordenado[meio] : (lista_ordenado[meio - 1] + lista_ordenado[meio]) / 2);
     }
     // reduce, e não Math.min(...lista): com centenas de milhares de linhas o spread estoura a pilha.
     case 'minimo':
-      return exato(numeros.reduce((menor, numero) => (numero < menor ? numero : menor)));
+      return exato(lista_numero.reduce((menor, numero) => (numero < menor ? numero : menor)));
     case 'maximo':
-      return exato(numeros.reduce((maior, numero) => (numero > maior ? numero : maior)));
+      return exato(lista_numero.reduce((maior, numero) => (numero > maior ? numero : maior)));
     default:
       return null;
   }

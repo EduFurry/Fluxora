@@ -15,16 +15,16 @@ export type PapelArea = 'dono' | 'leitura' | 'edicao';
  * @returns O papel, ou `null` se a área não existir ou o usuário não tiver acesso
  *          (os dois casos são tratados igual, para não revelar a existência da área).
  */
-export async function papelNaArea(areaId: bigint, usuarioId: bigint): Promise<PapelArea | null> {
-  const area = await prisma.espacos_trabalho.findUnique({
+export async function papelArea(areaId: bigint, usuarioId: bigint): Promise<PapelArea | null> {
+  const area = await prisma.espaco_trabalho.findUnique({
     where: { id: areaId },
-    select: { Usuario_criador_id: true, membros_espaco: { where: { Usuario_id: usuarioId }, select: { permissao: true } } },
+    select: { Usuario_criador_id: true, lista_membro: { where: { Usuario_id: usuarioId }, select: { permissao: true } } },
   });
 
   if (!area) return null;
   if (area.Usuario_criador_id === usuarioId) return 'dono';
 
-  return area.membros_espaco[0]?.permissao ?? null;
+  return area.lista_membro[0]?.permissao ?? null;
 }
 
 /**
@@ -32,28 +32,28 @@ export async function papelNaArea(areaId: bigint, usuarioId: bigint): Promise<Pa
  *
  * @returns `null` se a entidade não existir ou o usuário não tiver acesso.
  */
-export async function papelNaEntidade(entidadeId: bigint, usuarioId: bigint) {
-  const entidade = await prisma.entidades.findUnique({ where: { id: entidadeId }, select: { Espaco_trabalho_id: true } });
+export async function papelEntidade(entidadeId: bigint, usuarioId: bigint) {
+  const entidade = await prisma.entidade.findUnique({ where: { id: entidadeId }, select: { Espaco_trabalho_id: true } });
 
   if (!entidade) return null;
 
-  const papel = await papelNaArea(entidade.Espaco_trabalho_id, usuarioId);
+  const papel = await papelArea(entidade.Espaco_trabalho_id, usuarioId);
 
   return papel ? { papel, areaId: entidade.Espaco_trabalho_id } : null;
 }
 
 /** Dono e membros com permissão de edição criam, editam e excluem registros. */
-export const podeEditarRegistros = (papel: PapelArea) => papel !== 'leitura';
+export const podeEditarRegistro = (papel: PapelArea) => papel !== 'leitura';
 
 /** Áreas que o usuário acessa (próprias e compartilhadas), com favorita e último acesso, para a navegação. */
-export async function areasDaNavegacao(usuarioId: bigint) {
-  const areas = await prisma.espacos_trabalho.findMany({
-    where: { OR: [{ Usuario_criador_id: usuarioId }, { membros_espaco: { some: { Usuario_id: usuarioId } } }] },
+export async function listarArea(usuarioId: bigint) {
+  const lista_area = await prisma.espaco_trabalho.findMany({
+    where: { OR: [{ Usuario_criador_id: usuarioId }, { lista_membro: { some: { Usuario_id: usuarioId } } }] },
     orderBy: { nome: 'asc' },
-    select: { id: true, nome: true, interacoes_area: { where: { Usuario_id: usuarioId }, select: { favorita: true, acessado_em: true } } },
+    select: { id: true, nome: true, lista_interacao: { where: { Usuario_id: usuarioId }, select: { favorita: true, acessado_em: true } } },
   });
 
-  return areas.map(({ id, nome, interacoes_area: [interacao] }) => ({
+  return lista_area.map(({ id, nome, lista_interacao: [interacao] }) => ({
     id: id.toString(),
     nome,
     favorita: interacao?.favorita ?? false,
@@ -61,4 +61,4 @@ export async function areasDaNavegacao(usuarioId: bigint) {
   }));
 }
 
-export type AreaNavegacao = Awaited<ReturnType<typeof areasDaNavegacao>>[number];
+export type AreaNavegacao = Awaited<ReturnType<typeof listarArea>>[number];

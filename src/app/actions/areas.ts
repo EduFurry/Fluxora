@@ -1,7 +1,7 @@
 'use server';
 
-import { papelNaArea } from '@/lib/acesso';
-import { verifySession } from '@/lib/dal';
+import { papelArea } from '@/lib/acesso';
+import { verificarSessao } from '@/lib/dal';
 import { prisma } from '@/lib/prisma';
 import { favoritarAreaSchema, novaAreaSchema } from '@/lib/schemas/areas';
 import { parseId } from '@/lib/schemas/comum';
@@ -15,7 +15,7 @@ export type EstadoAcao = { erro: string } | undefined;
  * e abre a área criada.
  */
 export async function criarArea(_estado: EstadoAcao, formData: FormData): Promise<EstadoAcao> {
-  const usuario = await verifySession();
+  const usuario = await verificarSessao();
 
   if (!usuario) return { erro: 'Sua sessão expirou. Entre novamente.' };
 
@@ -26,7 +26,7 @@ export async function criarArea(_estado: EstadoAcao, formData: FormData): Promis
   let areaId: bigint;
 
   try {
-    const area = await prisma.espacos_trabalho.create({ data: { ...resultado.data, Usuario_criador_id: usuario.id }, select: { id: true } });
+    const area = await prisma.espaco_trabalho.create({ data: { ...resultado.data, Usuario_criador_id: usuario.id }, select: { id: true } });
     areaId = area.id;
   } catch {
     return { erro: 'Não foi possível criar a área. Tente novamente.' };
@@ -41,17 +41,17 @@ export async function criarArea(_estado: EstadoAcao, formData: FormData): Promis
  * lateral já se atualiza sozinha, e uma falha aqui não atrapalha a navegação.
  */
 export async function registrarAcessoArea(areaIdTexto: unknown): Promise<void> {
-  const usuario = await verifySession();
+  const usuario = await verificarSessao();
   const areaId = parseId(areaIdTexto);
 
   if (!usuario || !areaId) return;
 
   try {
-    if (!(await papelNaArea(areaId, usuario.id))) return;
+    if (!(await papelArea(areaId, usuario.id))) return;
 
     // Um único comando: abrir a mesma área em duas abas não gera conflito de chave única.
     await prisma.$executeRaw`
-      INSERT INTO interacoes_area (Usuario_id, Espaco_trabalho_id, acessado_em) VALUES (${usuario.id}, ${areaId}, UTC_TIMESTAMP(3))
+      INSERT INTO interacao_area (Usuario_id, Espaco_trabalho_id, acessado_em) VALUES (${usuario.id}, ${areaId}, UTC_TIMESTAMP(3))
       ON DUPLICATE KEY UPDATE acessado_em = VALUES(acessado_em)`;
   } catch {
     // Só deixa de atualizar o acesso rápido.
@@ -60,7 +60,7 @@ export async function registrarAcessoArea(areaIdTexto: unknown): Promise<void> {
 
 /** Adiciona ou remove a área das favoritas do usuário. */
 export async function favoritarArea(entrada: unknown): Promise<EstadoAcao> {
-  const usuario = await verifySession();
+  const usuario = await verificarSessao();
 
   if (!usuario) return { erro: 'Sua sessão expirou. Entre novamente.' };
 
@@ -72,10 +72,10 @@ export async function favoritarArea(entrada: unknown): Promise<EstadoAcao> {
 
   try {
     // Sem acesso e inexistente respondem igual, para não revelar que a área existe.
-    if (!(await papelNaArea(areaId, usuario.id))) return { erro: 'Área não encontrada.' };
+    if (!(await papelArea(areaId, usuario.id))) return { erro: 'Área não encontrada.' };
 
     await prisma.$executeRaw`
-      INSERT INTO interacoes_area (Usuario_id, Espaco_trabalho_id, favorita) VALUES (${usuario.id}, ${areaId}, ${favorita})
+      INSERT INTO interacao_area (Usuario_id, Espaco_trabalho_id, favorita) VALUES (${usuario.id}, ${areaId}, ${favorita})
       ON DUPLICATE KEY UPDATE favorita = VALUES(favorita)`;
   } catch {
     return { erro: 'Não foi possível atualizar as favoritas. Tente novamente.' };

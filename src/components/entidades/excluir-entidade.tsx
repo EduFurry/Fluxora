@@ -11,16 +11,16 @@ type Props = {
   nome: string;
   /** Motivo pelo qual a exclusão está bloqueada (referências de outras entidades), ou `null`. */
   bloqueio: string | null;
-  totalRegistros: number;
-  totalFormularios: number;
+  totalRegistro: number;
+  totalFormulario: number;
   /** Campos de outras entidades que apontam para esta e ficarão ocultos, ex.: "Venda › Cliente". */
-  camposOcultados: string[];
+  lista_campo_ocultado: string[];
 };
 
 const plural = (total: number, singular: string, plural: string) => `${total} ${total === 1 ? singular : plural}`;
 
 /** Zona de perigo: exclui a entidade de fato (com confirmação digitando o nome). */
-export function ExcluirEntidade({ entidadeId, nome, bloqueio, totalRegistros, totalFormularios, camposOcultados }: Props) {
+export function ExcluirEntidade({ entidadeId, nome, bloqueio, totalRegistro, totalFormulario, lista_campo_ocultado }: Props) {
   const [excluindo, startTransition] = useTransition();
 
   function excluir() {
@@ -45,10 +45,10 @@ export function ExcluirEntidade({ entidadeId, nome, bloqueio, totalRegistros, to
         ) : (
           <div className="text-muted-foreground grid gap-1 text-sm">
             <p>
-              Apaga de vez a entidade, {plural(totalRegistros, 'registro', 'registros')} e {plural(totalFormularios, 'formulário', 'formulários')}.
+              Apaga de vez a entidade, {plural(totalRegistro, 'registro', 'registros')} e {plural(totalFormulario, 'formulário', 'formulários')}.
             </p>
-            {camposOcultados.length > 0 && (
-              <p>Os campos que apontam para ela em outras entidades ficarão ocultos (os dados deles são preservados): {camposOcultados.join(', ')}.</p>
+            {lista_campo_ocultado.length > 0 && (
+              <p>Os campos que apontam para ela em outras entidades ficarão ocultos (os dados deles são preservados): {lista_campo_ocultado.join(', ')}.</p>
             )}
           </div>
         )}

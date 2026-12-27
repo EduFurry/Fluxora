@@ -1,9 +1,9 @@
-import { verifySession } from '@/lib/dal';
+import { verificarSessao } from '@/lib/dal';
 import { redirect } from 'next/navigation';
 
 export default async function LoginLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   // Quem já está autenticado não precisa ver a tela de login.
-  if (await verifySession()) redirect('/dashboard');
+  if (await verificarSessao()) redirect('/dashboard');
 
   return (
     <main className="bg-background relative flex min-h-svh items-center justify-center overflow-hidden px-4 py-10">

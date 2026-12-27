@@ -9,11 +9,11 @@ import { z } from 'zod';
  * satisfeita, na ordem da lista.
  */
 
-export const CORES_FORMATACAO = ['vermelho', 'laranja', 'amarelo', 'verde', 'azul', 'roxo', 'cinza'] as const;
+export const LISTA_COR = ['vermelho', 'laranja', 'amarelo', 'verde', 'azul', 'roxo', 'cinza'] as const;
 
-export type CorFormatacao = (typeof CORES_FORMATACAO)[number];
+export type CorFormatacao = (typeof LISTA_COR)[number];
 
-export const ROTULOS_COR: Record<CorFormatacao, string> = {
+export const ROTULO_COR: Record<CorFormatacao, string> = {
   vermelho: 'Vermelho',
   laranja: 'Laranja',
   amarelo: 'Amarelo',
@@ -24,7 +24,7 @@ export const ROTULOS_COR: Record<CorFormatacao, string> = {
 };
 
 /** Fundo + texto de cada cor (escritas por extenso para o Tailwind encontrá-las). */
-export const CLASSES_COR: Record<CorFormatacao, string> = {
+export const CLASSE_COR: Record<CorFormatacao, string> = {
   vermelho: 'bg-red-100 text-red-900 dark:bg-red-950/70 dark:text-red-200',
   laranja: 'bg-orange-100 text-orange-900 dark:bg-orange-950/70 dark:text-orange-200',
   amarelo: 'bg-yellow-100 text-yellow-900 dark:bg-yellow-950/70 dark:text-yellow-200',
@@ -35,7 +35,7 @@ export const CLASSES_COR: Record<CorFormatacao, string> = {
 };
 
 /** As mesmas cores (tema claro) para a exportação em Excel: fundo e texto, em RGB. */
-export const CORES_EXCEL: Record<CorFormatacao, { fundo: string; texto: string }> = {
+export const COR_EXCEL: Record<CorFormatacao, { fundo: string; texto: string }> = {
   vermelho: { fundo: 'FEE2E2', texto: '7F1D1D' },
   laranja: { fundo: 'FFEDD5', texto: '7C2D12' },
   amarelo: { fundo: 'FEF9C3', texto: '713F12' },
@@ -45,7 +45,7 @@ export const CORES_EXCEL: Record<CorFormatacao, { fundo: string; texto: string }
   cinza: { fundo: 'E4E4E7', texto: '27272A' },
 };
 
-export const OPERADORES_FORMATACAO = [
+export const LISTA_OPERADOR_FORMATACAO = [
   'maior',
   'maior_igual',
   'menor',
@@ -66,9 +66,9 @@ export const OPERADORES_FORMATACAO = [
   'preenchido',
 ] as const;
 
-export type OperadorFormatacao = (typeof OPERADORES_FORMATACAO)[number];
+export type OperadorFormatacao = (typeof LISTA_OPERADOR_FORMATACAO)[number];
 
-export const ROTULOS_OPERADOR_FORMATACAO: Record<OperadorFormatacao, string> = {
+export const ROTULO_OPERADOR_FORMATACAO: Record<OperadorFormatacao, string> = {
   maior: 'maior que',
   maior_igual: 'maior ou igual a',
   menor: 'menor que',
@@ -89,7 +89,7 @@ export const ROTULOS_OPERADOR_FORMATACAO: Record<OperadorFormatacao, string> = {
   preenchido: 'está preenchido',
 };
 
-export const OPERADORES_FORMATACAO_POR_TIPO: Record<TipoCampo, OperadorFormatacao[]> = {
+export const OPERADOR_FORMATACAO_POR_TIPO: Record<TipoCampo, OperadorFormatacao[]> = {
   numero: ['maior', 'maior_igual', 'menor', 'menor_igual', 'igual', 'diferente', 'entre', 'vazio', 'preenchido'],
   moeda: ['maior', 'maior_igual', 'menor', 'menor_igual', 'igual', 'diferente', 'entre', 'vazio', 'preenchido'],
   percentual: ['maior', 'maior_igual', 'menor', 'menor_igual', 'igual', 'diferente', 'entre', 'vazio', 'preenchido'],
@@ -102,52 +102,52 @@ export const OPERADORES_FORMATACAO_POR_TIPO: Record<TipoCampo, OperadorFormataca
   relacionamento: ['contem', 'nao_contem', 'igual', 'comeca_com', 'vazio', 'preenchido'],
 };
 
-const SEM_VALOR: OperadorFormatacao[] = ['antes_de_hoje', 'hoje', 'sim', 'nao', 'vazio', 'preenchido'];
+const LISTA_OPERADOR_SEM_VALOR: OperadorFormatacao[] = ['antes_de_hoje', 'hoje', 'sim', 'nao', 'vazio', 'preenchido'];
 
 /** Quantos valores a condição pede: 0, 1 ou 2 ("entre"). */
-export const valoresDoOperador = (operador: OperadorFormatacao) => (operador === 'entre' ? 2 : SEM_VALOR.includes(operador) ? 0 : 1);
+export const totalValorOperador = (operador: OperadorFormatacao) => (operador === 'entre' ? 2 : LISTA_OPERADOR_SEM_VALOR.includes(operador) ? 0 : 1);
 
-export const MAXIMO_REGRAS = 100;
+export const MAXIMO_REGRA = 100;
 
 export const regraFormatacaoSchema = z.object({
   chave: z.string().max(36),
-  operador: z.enum(OPERADORES_FORMATACAO, 'Condição inválida.'),
+  operador: z.enum(LISTA_OPERADOR_FORMATACAO, 'Condição inválida.'),
   valor: z.string().trim().max(255, 'Valor muito longo (máx. 255).').nullish(),
   valor2: z.string().trim().max(255, 'Valor muito longo (máx. 255).').nullish(),
-  cor: z.enum(CORES_FORMATACAO, 'Cor inválida.'),
+  cor: z.enum(LISTA_COR, 'Cor inválida.'),
   negrito: z.boolean(),
 });
 
 export type RegraFormatacao = z.infer<typeof regraFormatacaoSchema>;
 
-export const regrasFormatacaoSchema = z.array(regraFormatacaoSchema).max(MAXIMO_REGRAS, `Máximo de ${MAXIMO_REGRAS} regras.`);
+export const listaRegraSchema = z.array(regraFormatacaoSchema).max(MAXIMO_REGRA, `Máximo de ${MAXIMO_REGRA} regras.`);
 
 /**
  * Confere os valores da regra para o tipo da coluna e devolve a regra normalizada
  * (números com ponto, sem valores sobrando), ou a mensagem do problema.
  */
 export function normalizarRegra(regra: RegraFormatacao, tipo: TipoCampo, coluna: string): { regra: RegraFormatacao } | { erro: string } {
-  if (!OPERADORES_FORMATACAO_POR_TIPO[tipo].includes(regra.operador)) return { erro: `A condição escolhida não vale para a coluna "${coluna}".` };
+  if (!OPERADOR_FORMATACAO_POR_TIPO[tipo].includes(regra.operador)) return { erro: `A condição escolhida não vale para a coluna "${coluna}".` };
 
-  const quantos = valoresDoOperador(regra.operador);
-  const brutos = [regra.valor, regra.valor2].slice(0, quantos).map((valor) => valor?.trim() ?? '');
-  const normalizados: string[] = [];
+  const quantos = totalValorOperador(regra.operador);
+  const lista_bruto = [regra.valor, regra.valor2].slice(0, quantos).map((valor) => valor?.trim() ?? '');
+  const lista_normalizado: string[] = [];
 
-  for (const bruto of brutos) {
+  for (const bruto of lista_bruto) {
     if (!bruto) return { erro: `Preencha o valor da regra da coluna "${coluna}".` };
 
     if (ehNumerico(tipo)) {
       const numero = lerNumero(bruto, tipo);
 
       if (numero === null) return { erro: `Na coluna "${coluna}", "${bruto}" não é um número.` };
-      normalizados.push(String(numero));
+      lista_normalizado.push(String(numero));
     } else if (ehData(tipo)) {
       if (!dataValida(bruto)) return { erro: `Na coluna "${coluna}", "${bruto}" não é uma data válida.` };
-      normalizados.push(bruto);
-    } else normalizados.push(bruto);
+      lista_normalizado.push(bruto);
+    } else lista_normalizado.push(bruto);
   }
 
-  return { regra: { ...regra, valor: normalizados[0] ?? null, valor2: normalizados[1] ?? null } };
+  return { regra: { ...regra, valor: lista_normalizado[0] ?? null, valor2: lista_normalizado[1] ?? null } };
 }
 
 /**
@@ -230,12 +230,12 @@ export function regraSatisfeita(regra: RegraFormatacao, tipo: TipoCampo, valor: 
 }
 
 /** Primeira regra satisfeita pela célula, ou `undefined`. */
-export const regraDaCelula = (regras: RegraFormatacao[] | undefined, tipo: TipoCampo, valor: unknown, hojeTexto: string) =>
-  regras?.find((item) => regraSatisfeita(item, tipo, valor, hojeTexto));
+export const regraCelula = (lista_regra: RegraFormatacao[] | undefined, tipo: TipoCampo, valor: unknown, hojeTexto: string) =>
+  lista_regra?.find((item) => regraSatisfeita(item, tipo, valor, hojeTexto));
 
 /** Classes da primeira regra satisfeita pela célula, ou `undefined`. */
-export function estiloDaCelula(regras: RegraFormatacao[] | undefined, tipo: TipoCampo, valor: unknown, hojeTexto: string) {
-  const regra = regraDaCelula(regras, tipo, valor, hojeTexto);
+export function estiloCelula(lista_regra: RegraFormatacao[] | undefined, tipo: TipoCampo, valor: unknown, hojeTexto: string) {
+  const regra = regraCelula(lista_regra, tipo, valor, hojeTexto);
 
-  return regra ? `${CLASSES_COR[regra.cor]}${regra.negrito ? ' font-semibold' : ''}` : undefined;
+  return regra ? `${CLASSE_COR[regra.cor]}${regra.negrito ? ' font-semibold' : ''}` : undefined;
 }

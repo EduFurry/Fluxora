@@ -4,7 +4,7 @@ import type { ColunaTabela } from '@/components/registros/tipos';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { DIVISORES_CSV, type Exportacao, FORMATOS_EXPORTACAO, type FormatoExportacao, ROTULOS_FORMATO, type Selecao } from '@/lib/schemas/selecao';
+import { LISTA_DIVISOR, LISTA_FORMATO, ROTULO_FORMATO, type Exportacao, type FormatoExportacao, type Selecao } from '@/lib/schemas/selecao';
 import { cn } from '@/lib/utils_shadcn';
 import { DownloadIcon, LoaderCircle } from 'lucide-react';
 import { useState } from 'react';
@@ -15,19 +15,19 @@ type Props = {
   aoFechar: () => void;
   entidadeId: string;
   /** Colunas na ordem e com os rótulos da tabela. */
-  colunas: ColunaTabela[];
+  lista_coluna: ColunaTabela[];
   selecao: Selecao;
   quantidade: number;
 };
 
-const DESCRICOES: Record<FormatoExportacao, string> = {
+const DESCRICAO: Record<FormatoExportacao, string> = {
   xlsx: 'Planilha com números e datas de verdade e as cores da formatação condicional.',
   csv: 'Texto separado pelo divisor escolhido; abre em qualquer planilha.',
   json: 'Lista de objetos, para integrar com outros sistemas.',
 };
 
 /** Exporta os registros selecionados. O arquivo é gerado no servidor e baixado aqui. */
-export function ExportarRegistros({ aberto, aoFechar, entidadeId, colunas, selecao, quantidade }: Props) {
+export function ExportarRegistros({ aberto, aoFechar, entidadeId, lista_coluna, selecao, quantidade }: Props) {
   const [formato, setFormato] = useState<FormatoExportacao>('xlsx');
   const [divisor, setDivisor] = useState(';');
   const [outro, setOutro] = useState('');
@@ -42,7 +42,7 @@ export function ExportarRegistros({ aberto, aoFechar, entidadeId, colunas, selec
     setBaixando(true);
 
     try {
-      const pedido: Exportacao = { formato, divisor: divisorEscolhido || ';', colunas: colunas.map(({ chave, nome }) => ({ chave, nome })), selecao };
+      const pedido: Exportacao = { formato, divisor: divisorEscolhido || ';', lista_coluna: lista_coluna.map(({ chave, nome }) => ({ chave, nome })), selecao };
       const resposta = await fetch(`/api/entidades/${entidadeId}/exportar`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -82,14 +82,14 @@ export function ExportarRegistros({ aberto, aoFechar, entidadeId, colunas, selec
 
         <fieldset className="grid gap-2">
           <legend className="mb-2 text-sm font-medium">Formato</legend>
-          {FORMATOS_EXPORTACAO.map((item) => (
+          {LISTA_FORMATO.map((item) => (
             <label
               key={item}
               className={cn('flex cursor-pointer gap-3 rounded-lg border p-3', formato === item && 'border-primary bg-primary/5 ring-primary/20 ring-2')}>
               <input type="radio" name="formato" value={item} checked={formato === item} onChange={() => setFormato(item)} className="accent-primary mt-0.5" />
               <span className="grid gap-0.5">
-                <span className="font-medium">{ROTULOS_FORMATO[item]}</span>
-                <span className="text-muted-foreground text-xs">{DESCRICOES[item]}</span>
+                <span className="font-medium">{ROTULO_FORMATO[item]}</span>
+                <span className="text-muted-foreground text-xs">{DESCRICAO[item]}</span>
               </span>
             </label>
           ))}
@@ -98,7 +98,7 @@ export function ExportarRegistros({ aberto, aoFechar, entidadeId, colunas, selec
         {formato === 'csv' && (
           <fieldset className="grid gap-1.5">
             <legend className="mb-1.5 text-sm font-medium">Divisor de colunas</legend>
-            {DIVISORES_CSV.map((item) => (
+            {LISTA_DIVISOR.map((item) => (
               <label key={item.valor} className="flex items-center gap-2 text-sm">
                 <input
                   type="radio"

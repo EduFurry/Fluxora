@@ -12,10 +12,10 @@ import {
   aceitaIndice,
   ehNumerico,
   FORMATO_PADRAO,
-  MAXIMO_CASAS,
-  ROTULOS_TIPO_CAMPO,
-  TIPOS_CAMPO,
-  TIPOS_NUMERICOS,
+  LISTA_TIPO_CAMPO,
+  LISTA_TIPO_NUMERICO,
+  MAXIMO_CASA_DECIMAL,
+  ROTULO_TIPO_CAMPO,
   type FormatoCampo,
   type TipoCampo,
 } from '@/lib/schemas/entidades';
@@ -35,10 +35,10 @@ export type CampoExistente = {
   indexado: boolean;
   formato: FormatoCampo;
   Entidade_destino_id: string | null;
-  valores: number;
+  totalValor: number;
 };
 
-export type EntidadeExistente = { id: string; nome: string; descricao: string; campos: CampoExistente[] };
+export type EntidadeExistente = { id: string; nome: string; descricao: string; lista_campo: CampoExistente[] };
 
 type Campo = {
   uid: string;
@@ -52,14 +52,14 @@ type Campo = {
   formato: FormatoCampo;
   Entidade_destino_id: string | null;
   /** Registros com valor (ou vínculos) neste campo, nos campos já salvos. */
-  valores: number;
+  totalValor: number;
   /** Campo salvo marcado para exclusão (ocultação) ao salvar. */
   excluir: boolean;
 };
 
 type Destino = { id: string; nome: string; area: string };
 
-const opcoesTipo = TIPOS_CAMPO.map((tipo) => ({ value: tipo, label: ROTULOS_TIPO_CAMPO[tipo] }));
+const lista_opcao_tipo = LISTA_TIPO_CAMPO.map((tipo) => ({ value: tipo, label: ROTULO_TIPO_CAMPO[tipo] }));
 
 const novoCampo = (): Campo => ({
   uid: crypto.randomUUID(),
@@ -70,37 +70,39 @@ const novoCampo = (): Campo => ({
   indexado: false,
   formato: FORMATO_PADRAO,
   Entidade_destino_id: null,
-  valores: 0,
+  totalValor: 0,
   excluir: false,
 });
 
 const plural = (total: number, singular: string, plural: string) => `${total} ${total === 1 ? singular : plural}`;
 
-type Props = { areaId: string; destinos: Destino[]; entidade?: EntidadeExistente };
+type Props = { areaId: string; lista_destino: Destino[]; entidade?: EntidadeExistente };
 
 /** Cria uma entidade ou, recebendo `entidade`, edita a estrutura de uma existente. */
-export function EntidadeForm({ areaId, destinos, entidade }: Props) {
+export function EntidadeForm({ areaId, lista_destino, entidade }: Props) {
   const [nome, setNome] = useState(entidade?.nome ?? '');
   const [descricao, setDescricao] = useState(entidade?.descricao ?? '');
-  const [campos, setCampos] = useState<Campo[]>(() => entidade?.campos.map((campo) => ({ ...campo, uid: campo.id, excluir: false })) ?? [novoCampo()]);
+  const [lista_campo, setListaCampo] = useState<Campo[]>(
+    () => entidade?.lista_campo.map((campo) => ({ ...campo, uid: campo.id, excluir: false })) ?? [novoCampo()]
+  );
   const [salvando, startTransition] = useTransition();
 
-  const opcoesDestino = destinos.map((destino) => ({ value: destino.id, label: `${destino.nome} (${destino.area})` }));
-  const ativos = campos.filter((campo) => !campo.excluir);
-  const original = new Map(entidade?.campos.map((campo) => [campo.id, campo]));
+  const lista_opcao_destino = lista_destino.map((destino) => ({ value: destino.id, label: `${destino.nome} (${destino.area})` }));
+  const lista_campo_ativo = lista_campo.filter((campo) => !campo.excluir);
+  const original = new Map(entidade?.lista_campo.map((campo) => [campo.id, campo]));
 
   function alterarCampo(uid: string, alteracao: Partial<Campo>) {
-    setCampos((atuais) => atuais.map((campo) => (campo.uid === uid ? { ...campo, ...alteracao } : campo)));
+    setListaCampo((lista_atual) => lista_atual.map((campo) => (campo.uid === uid ? { ...campo, ...alteracao } : campo)));
   }
 
   // Campo novo some da lista; campo salvo fica marcado (pode desfazer até salvar).
   function removerCampo(campo: Campo) {
     if (campo.id) alterarCampo(campo.uid, { excluir: true });
-    else setCampos((atuais) => atuais.filter((item) => item.uid !== campo.uid));
+    else setListaCampo((lista_atual) => lista_atual.filter((item) => item.uid !== campo.uid));
   }
 
-  function salvar(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  function salvar(evento: React.FormEvent<HTMLFormElement>) {
+    evento.preventDefault();
 
     const definicao = ({ id, nome, tipo, obrigatorio, unico, indexado, formato, Entidade_destino_id }: Campo) => ({
       id,
@@ -118,10 +120,10 @@ export function EntidadeForm({ areaId, destinos, entidade }: Props) {
         ? await editarEntidade(entidade.id, {
             nome,
             descricao,
-            campos: ativos.map(definicao),
-            excluir: campos.filter((campo) => campo.excluir).map((campo) => campo.id!),
+            lista_campo: lista_campo_ativo.map(definicao),
+            lista_excluir: lista_campo.filter((campo) => campo.excluir).map((campo) => campo.id!),
           })
-        : await criarEntidade({ Espaco_trabalho_id: areaId, nome, descricao, campos: ativos.map(definicao) });
+        : await criarEntidade({ Espaco_trabalho_id: areaId, nome, descricao, lista_campo: lista_campo_ativo.map(definicao) });
 
       if (resultado?.erro) toast.error(resultado.erro);
     });
@@ -170,10 +172,10 @@ export function EntidadeForm({ areaId, destinos, entidade }: Props) {
         </div>
 
         <ul className="grid gap-3">
-          {campos.map((campo, indice) => {
-            const travado = !!campo.id && campo.valores > 0;
+          {lista_campo.map((campo, indice) => {
+            const travado = !!campo.id && campo.totalValor > 0;
             // Com valores, só dá para trocar entre os tipos numéricos: o número guardado é o mesmo, muda a exibição.
-            const tiposPermitidos = travado && ehNumerico(campo.tipo) ? opcoesTipo.filter((opcao) => ehNumerico(opcao.value)) : opcoesTipo;
+            const lista_tipo_permitido = travado && ehNumerico(campo.tipo) ? lista_opcao_tipo.filter((opcao) => ehNumerico(opcao.value)) : lista_opcao_tipo;
             const tipoOriginal = campo.id ? original.get(campo.id)?.tipo : undefined;
 
             if (campo.excluir)
@@ -183,7 +185,7 @@ export function EntidadeForm({ areaId, destinos, entidade }: Props) {
                     <p className="truncate font-medium line-through">{campo.nome}</p>
                     <p className="text-muted-foreground text-xs">
                       Será excluído ao salvar: some das telas e dos formulários.
-                      {campo.valores > 0 && ` Os valores de ${plural(campo.valores, 'registro', 'registros')} ficam guardados.`}
+                      {campo.totalValor > 0 && ` Os valores de ${plural(campo.totalValor, 'registro', 'registros')} ficam guardados.`}
                     </p>
                   </div>
                   <Button type="button" variant="outline" size="sm" onClick={() => alterarCampo(campo.uid, { excluir: false })} disabled={salvando}>
@@ -210,7 +212,7 @@ export function EntidadeForm({ areaId, destinos, entidade }: Props) {
                   />
                   {campo.id ? (
                     <span className="text-muted-foreground text-xs">
-                      {campo.valores ? `${plural(campo.valores, 'registro', 'registros')} com valor` : 'Nenhum valor cadastrado ainda'}
+                      {campo.totalValor ? `${plural(campo.totalValor, 'registro', 'registros')} com valor` : 'Nenhum valor cadastrado ainda'}
                     </span>
                   ) : (
                     entidade && <span className="text-xs text-emerald-700 dark:text-emerald-400">Campo novo</span>
@@ -219,7 +221,7 @@ export function EntidadeForm({ areaId, destinos, entidade }: Props) {
 
                 <div className="grid gap-2">
                   <Select
-                    items={opcoesTipo}
+                    items={lista_opcao_tipo}
                     value={campo.tipo}
                     onValueChange={(tipo) =>
                       alterarCampo(campo.uid, {
@@ -232,7 +234,7 @@ export function EntidadeForm({ areaId, destinos, entidade }: Props) {
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      {tiposPermitidos.map((opcao) => (
+                      {lista_tipo_permitido.map((opcao) => (
                         <SelectItem key={opcao.value} value={opcao.value}>
                           {opcao.label}
                         </SelectItem>
@@ -245,9 +247,9 @@ export function EntidadeForm({ areaId, destinos, entidade }: Props) {
                   )}
 
                   {campo.tipo === 'relacionamento' &&
-                    (opcoesDestino.length ? (
+                    (lista_opcao_destino.length ? (
                       <Select
-                        items={opcoesDestino}
+                        items={lista_opcao_destino}
                         value={campo.Entidade_destino_id}
                         onValueChange={(destino) => alterarCampo(campo.uid, { Entidade_destino_id: destino as string | null })}
                         disabled={salvando || travado}>
@@ -255,7 +257,7 @@ export function EntidadeForm({ areaId, destinos, entidade }: Props) {
                           <SelectValue placeholder="Qual entidade?" />
                         </SelectTrigger>
                         <SelectContent>
-                          {opcoesDestino.map((opcao) => (
+                          {lista_opcao_destino.map((opcao) => (
                             <SelectItem key={opcao.value} value={opcao.value}>
                               {opcao.label}
                             </SelectItem>
@@ -272,7 +274,7 @@ export function EntidadeForm({ areaId, destinos, entidade }: Props) {
                       {campo.tipo === 'relacionamento'
                         ? 'Tipo e entidade travados: há vínculos.'
                         : ehNumerico(campo.tipo)
-                          ? `Há valores cadastrados: só muda entre ${TIPOS_NUMERICOS.map((tipo) => ROTULOS_TIPO_CAMPO[tipo].toLowerCase()).join(', ')}.`
+                          ? `Há valores cadastrados: só muda entre ${LISTA_TIPO_NUMERICO.map((tipo) => ROTULO_TIPO_CAMPO[tipo].toLowerCase()).join(', ')}.`
                           : 'Tipo travado: há valores cadastrados.'}
                     </span>
                   )}
@@ -311,7 +313,7 @@ export function EntidadeForm({ areaId, destinos, entidade }: Props) {
                   size="icon"
                   className={cn(campo.id && 'hover:text-destructive')}
                   onClick={() => removerCampo(campo)}
-                  disabled={salvando || ativos.length === 1}
+                  disabled={salvando || lista_campo_ativo.length === 1}
                   aria-label={`${campo.id ? 'Excluir' : 'Remover'} campo ${indice + 1}`}
                   title={campo.id ? 'Excluir campo (os valores ficam guardados)' : 'Remover campo'}>
                   <Trash2Icon />
@@ -325,7 +327,7 @@ export function EntidadeForm({ areaId, destinos, entidade }: Props) {
           type="button"
           variant="outline"
           className="justify-self-start"
-          onClick={() => setCampos((atuais) => [...atuais, novoCampo()])}
+          onClick={() => setListaCampo((lista_atual) => [...lista_atual, novoCampo()])}
           disabled={salvando}>
           <PlusIcon />
           Adicionar campo
@@ -374,9 +376,9 @@ function FormatoNumerico({
         />
       )} */}
       <Escolha
-        itens={[
+        lista_item={[
           { valor: 'auto', rotulo: automatico },
-          ...Array.from({ length: MAXIMO_CASAS + 1 }, (_, casas) => ({
+          ...Array.from({ length: MAXIMO_CASA_DECIMAL + 1 }, (_, casas) => ({
             valor: String(casas),
             rotulo: casas === 0 ? 'Sem casas decimais' : `${casas} ${casas === 1 ? 'casa decimal' : 'casas decimais'}`,
           })).filter(({ rotulo }) => rotulo !== automatico),
