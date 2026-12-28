@@ -19,7 +19,10 @@ if (process.env.NODE_ENV === 'production') LISTA_CABECALHO.push({ key: 'Strict-T
  */
 const nextConfig = {
   agentRules: false,
-  experimental: { agentUpgrade: false },
+  experimental: { 
+    agentUpgrade: false,
+    turbopackPluginRuntimeStrategy: 'workerThreads'
+  },
   typescript: { ignoreBuildErrors: false, tsconfigPath: 'tsconfig.json' },
   allowedDevOrigins: ['192.168.*.*'],
   poweredByHeader: false,
