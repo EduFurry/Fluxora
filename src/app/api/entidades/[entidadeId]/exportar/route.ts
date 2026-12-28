@@ -1,4 +1,4 @@
-import { papelEntidade } from '@/lib/acesso';
+import { acessoEntidade, filtrarCampo } from '@/lib/acesso';
 import { listarRegraFormatacao, resolverSelecao } from '@/lib/consulta-registros';
 import { verificarSessao } from '@/lib/dal';
 import { type ColunaExportada, exportar, nomeArquivo, TIPO_CONTEUDO } from '@/lib/exportacao';
@@ -23,17 +23,19 @@ export async function POST(request: Request, { params }: Contexto) {
   const entidadeId = parseId((await params).entidadeId);
   const entidade = entidadeId ? await prisma.entidade.findUnique({ where: { id: entidadeId }, select: { nome: true } }) : null;
 
+  const acesso = entidadeId ? await acessoEntidade(entidadeId, usuario.id) : null;
+
   // Inexistente e sem acesso respondem igual.
-  if (!entidadeId || !entidade || !(await papelEntidade(entidadeId, usuario.id))) return erro('Entidade não encontrada.', 404);
+  if (!entidadeId || !entidade || !acesso) return erro('Entidade não encontrada.', 404);
 
   const corpo = exportacaoSchema.safeParse(await request.json().catch(() => null));
 
   if (!corpo.success) return erro(corpo.error.issues[0]?.message ?? 'Pedido de exportação inválido.', 400);
 
   const { formato, divisor, selecao } = corpo.data;
-  const lista_campo = await listarCampo(entidadeId);
+  const lista_campo = filtrarCampo(acesso, await listarCampo(entidadeId));
   const campoPorChave = new Map(lista_campo.map((campo) => [campo.chave, campo]));
-  // Chaves conferidas: só campos visíveis da entidade; sem colunas informadas, todas.
+  // Chaves conferidas: só campos que a pessoa pode ver; sem colunas informadas, todas.
   const lista_coluna_pedida = corpo.data.lista_coluna.flatMap((coluna): ColunaExportada[] => {
     const campo = campoPorChave.get(coluna.chave);
 

@@ -1,25 +1,34 @@
+import { PastaIcone } from '@/components/areas/pasta-icone';
+import { CompartilharDialog } from '@/components/compartilhamento/compartilhar-dialog';
 import { Badge } from '@/components/ui/badge';
 import type { PapelArea } from '@/lib/acesso';
 import { cn } from '@/lib/utils_shadcn';
 import Link from 'next/link';
 
-type Props = { areaId: bigint; nome: string; descricao: string | null; papel: PapelArea; abaAtiva: 'entidades' | 'formularios' };
+type Props = { areaId: bigint; nome: string; descricao: string | null; cor: string; papel: PapelArea; abaAtiva: 'entidades' | 'formularios' | 'configuracoes' };
 
-/** Título da área de trabalho + abas de navegação (Entidades, Formulários). */
-export function AreaCabecalho({ areaId, nome, descricao, papel, abaAtiva }: Props) {
+/** Título da área de trabalho + abas de navegação. Configurações só aparece para o dono. */
+export function AreaCabecalho({ areaId, nome, descricao, cor, papel, abaAtiva }: Props) {
+  const dono = papel === 'dono';
   const lista_aba = [
     { chave: 'entidades', titulo: 'Entidades', href: `/dashboard/areas/${areaId}` },
     { chave: 'formularios', titulo: 'Formulários', href: `/dashboard/areas/${areaId}/formularios` },
-  ] as const;
+    ...(dono ? [{ chave: 'configuracoes', titulo: 'Configurações', href: `/dashboard/areas/${areaId}/configuracoes` }] : []),
+  ];
 
   return (
     <>
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="truncate text-2xl font-semibold tracking-tight">{nome}</h1>
-          {descricao && <p className="text-muted-foreground text-sm">{descricao}</p>}
+        <div className="flex min-w-0 items-start gap-3">
+          <PastaIcone cor={cor} className="size-8 shrink-0" />
+          <div className="min-w-0">
+            <h1 className="truncate text-2xl font-semibold tracking-tight">{nome}</h1>
+            {descricao && <p className="text-muted-foreground text-sm">{descricao}</p>}
+          </div>
         </div>
-        {papel !== 'dono' && <Badge variant="secondary">{papel === 'edicao' ? 'Pode editar' : 'Pode ver'}</Badge>}
+        {!dono && <Badge variant="secondary">{papel === 'edicao' ? 'Pode editar' : 'Pode ver'}</Badge>}
+        {/* Nas configurações, o compartilhamento já está na própria página. */}
+        {dono && abaAtiva !== 'configuracoes' && <CompartilharDialog alvo={{ tipo: 'area', id: areaId.toString() }} nome={nome} />}
       </div>
 
       <nav className="flex gap-1 border-b" aria-label="Seções da área">

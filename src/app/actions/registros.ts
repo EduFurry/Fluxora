@@ -1,7 +1,7 @@
 'use server';
 
 import { Prisma } from '@/../prisma/prisma/client';
-import { papelEntidade, podeEditarRegistro } from '@/lib/acesso';
+import { acessoEntidade, filtrarCampo, podeEditarRegistro, podeUsarFormulario } from '@/lib/acesso';
 import { resolverSelecao } from '@/lib/consulta-registros';
 import { verificarSessao } from '@/lib/dal';
 import { hoje } from '@/lib/datas';
@@ -172,9 +172,9 @@ export async function criarRegistro(entrada: unknown): Promise<ResultadoRegistro
 
   if (!resultado.success || !entidadeId) return { erro: 'Dados inválidos.' };
 
-  const acesso = await papelEntidade(entidadeId, usuario.id);
+  const acesso = await acessoEntidade(entidadeId, usuario.id);
 
-  if (!acesso || !podeEditarRegistro(acesso.papel)) return { erro: SEM_PERMISSAO };
+  if (!acesso || !podeUsarFormulario(acesso, parseId(resultado.data.Formulario_id))) return { erro: SEM_PERMISSAO };
 
   try {
     await emTransacao(async (tx) => {
@@ -228,10 +228,10 @@ export async function editarRegistro(entrada: unknown): Promise<ResultadoRegistr
   if (!resultado.success || !registroId) return { erro: 'Dados inválidos.' };
 
   const registro = await prisma.registro.findUnique({ where: { id: registroId }, select: { Entidade_id: true } });
-  const acesso = registro ? await papelEntidade(registro.Entidade_id, usuario.id) : null;
+  const acesso = registro ? await acessoEntidade(registro.Entidade_id, usuario.id) : null;
 
   // Inexistente e sem acesso respondem igual, para não revelar quais registros existem.
-  if (!registro || !acesso || !podeEditarRegistro(acesso.papel)) return { erro: SEM_PERMISSAO };
+  if (!registro || !acesso || !podeUsarFormulario(acesso, parseId(resultado.data.Formulario_id))) return { erro: SEM_PERMISSAO };
 
   try {
     await emTransacao(async (tx) => {
@@ -295,7 +295,7 @@ export async function excluirRegistro(registroIdTexto: unknown): Promise<Resulta
 
   const registroId = parseId(registroIdTexto);
   const registro = registroId ? await prisma.registro.findUnique({ where: { id: registroId }, select: { Entidade_id: true } }) : null;
-  const acesso = registro ? await papelEntidade(registro.Entidade_id, usuario.id) : null;
+  const acesso = registro ? await acessoEntidade(registro.Entidade_id, usuario.id) : null;
 
   // Inexistente e sem acesso respondem igual, para não revelar quais registros existem.
   if (!registro || !acesso || !podeEditarRegistro(acesso.papel)) return { erro: SEM_PERMISSAO };
@@ -347,7 +347,7 @@ export async function excluirListaRegistro(entidadeIdTexto: unknown, selecaoBrut
   if (!usuario) return { erro: 'Sua sessão expirou. Entre novamente.' };
 
   const entidadeId = parseId(entidadeIdTexto);
-  const acesso = entidadeId ? await papelEntidade(entidadeId, usuario.id) : null;
+  const acesso = entidadeId ? await acessoEntidade(entidadeId, usuario.id) : null;
 
   if (!entidadeId || !acesso || !podeEditarRegistro(acesso.papel)) return { erro: SEM_PERMISSAO };
 
@@ -362,7 +362,8 @@ export async function excluirListaRegistro(entidadeIdTexto: unknown, selecaoBrut
       async (tx) => {
         if (!(await travarEntidade(tx, entidadeId, 'compartilhada'))) throw new ErroIntegridade(SEM_PERMISSAO);
 
-        const lista_campo = await listarCampo(entidadeId, tx);
+        // Filtros só por campos que a pessoa vê: contar por um campo escondido revelaria o valor dele.
+        const lista_campo = filtrarCampo(acesso, await listarCampo(entidadeId, tx));
         const { lista_id, mudou } = await resolverSelecao(tx, entidadeId, lista_campo, selecao.data);
 
         if (mudou)

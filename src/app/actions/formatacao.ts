@@ -1,6 +1,6 @@
 'use server';
 
-import { papelEntidade } from '@/lib/acesso';
+import { acessoEntidade } from '@/lib/acesso';
 import { verificarSessao } from '@/lib/dal';
 import { conflitoConcorrencia, emTransacao, ErroIntegridade, MENSAGEM_CONFLITO, travarEntidade } from '@/lib/integridade';
 import { listarCampo } from '@/lib/registros';
@@ -23,7 +23,7 @@ export async function salvarFormatacao(entidadeIdTexto: unknown, entrada: unknow
   if (!usuario) return { erro: 'Sua sessão expirou. Entre novamente.' };
 
   const entidadeId = parseId(entidadeIdTexto);
-  const acesso = entidadeId ? await papelEntidade(entidadeId, usuario.id) : null;
+  const acesso = entidadeId ? await acessoEntidade(entidadeId, usuario.id) : null;
 
   if (!entidadeId || acesso?.papel !== 'dono') return { erro: SEM_PERMISSAO };
 

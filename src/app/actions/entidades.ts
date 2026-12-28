@@ -2,7 +2,7 @@
 
 import type { Prisma } from '@/../prisma/prisma/client';
 import type { EstadoAcao } from '@/app/actions/areas';
-import { papelArea, papelEntidade } from '@/lib/acesso';
+import { acessoEntidade, papelArea } from '@/lib/acesso';
 import { verificarSessao } from '@/lib/dal';
 import { apagarIndice, type CampoIndexavel, refazerIndice } from '@/lib/indices';
 import {
@@ -161,7 +161,7 @@ export async function editarEntidade(entidadeIdTexto: unknown, dados: unknown): 
 
   const entidadeId = parseId(entidadeIdTexto);
   const resultado = edicaoEntidadeSchema.safeParse(dados);
-  const acesso = entidadeId ? await papelEntidade(entidadeId, usuario.id) : null;
+  const acesso = entidadeId ? await acessoEntidade(entidadeId, usuario.id) : null;
 
   if (!entidadeId || acesso?.papel !== 'dono') return { erro: SEM_PERMISSAO };
   if (!resultado.success) return { erro: resultado.error.issues[0]?.message ?? 'Dados inválidos.' };
@@ -293,7 +293,7 @@ export async function excluirEntidade(entidadeIdTexto: unknown): Promise<EstadoA
   if (!usuario) return { erro: 'Sua sessão expirou. Entre novamente.' };
 
   const entidadeId = parseId(entidadeIdTexto);
-  const acesso = entidadeId ? await papelEntidade(entidadeId, usuario.id) : null;
+  const acesso = entidadeId ? await acessoEntidade(entidadeId, usuario.id) : null;
 
   if (!entidadeId || acesso?.papel !== 'dono') return { erro: SEM_PERMISSAO };
 

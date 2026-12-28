@@ -3,7 +3,7 @@
 import { papelArea } from '@/lib/acesso';
 import { verificarSessao } from '@/lib/dal';
 import { prisma } from '@/lib/prisma';
-import { favoritarAreaSchema, novaAreaSchema } from '@/lib/schemas/areas';
+import { edicaoAreaSchema, favoritarAreaSchema, novaAreaSchema } from '@/lib/schemas/areas';
 import { parseId } from '@/lib/schemas/comum';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
@@ -34,6 +34,28 @@ export async function criarArea(_estado: EstadoAcao, formData: FormData): Promis
 
   revalidatePath('/dashboard', 'layout');
   redirect(`/dashboard/areas/${areaId}`);
+}
+
+/** Altera nome, descrição e cor da área. Só o dono altera. */
+export async function editarArea(areaIdTexto: unknown, entrada: unknown): Promise<EstadoAcao> {
+  const usuario = await verificarSessao();
+
+  if (!usuario) return { erro: 'Sua sessão expirou. Entre novamente.' };
+
+  const areaId = parseId(areaIdTexto);
+  const resultado = edicaoAreaSchema.safeParse(entrada);
+
+  if (!areaId || (await papelArea(areaId, usuario.id)) !== 'dono') return { erro: 'Você não tem permissão para alterar esta área.' };
+  if (!resultado.success) return { erro: resultado.error.issues[0]?.message ?? 'Dados inválidos.' };
+
+  try {
+    await prisma.espaco_trabalho.update({ where: { id: areaId }, data: resultado.data });
+  } catch {
+    return { erro: 'Não foi possível salvar a área. Tente novamente.' };
+  }
+
+  // Nome e cor também aparecem na barra lateral.
+  revalidatePath('/dashboard', 'layout');
 }
 
 /**

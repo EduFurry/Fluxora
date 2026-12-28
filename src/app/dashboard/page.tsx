@@ -13,7 +13,7 @@ export default async function Page() {
   const lista_area = await prisma.espaco_trabalho.findMany({
     where: { Usuario_criador_id: usuario.id },
     orderBy: { nome: 'asc' },
-    select: { id: true, nome: true, criado_em: true, _count: { select: { lista_entidade: true, lista_membro: true } } },
+    select: { id: true, nome: true, cor: true, criado_em: true, _count: { select: { lista_entidade: true, lista_membro: true } } },
   });
 
   return (
@@ -46,6 +46,7 @@ export default async function Page() {
                 key={area.id}
                 id={area.id}
                 nome={area.nome}
+                cor={area.cor}
                 totalEntidade={area._count.lista_entidade}
                 compartilhada={area._count.lista_membro > 0}
                 detalhe={formatarData(area.criado_em)}

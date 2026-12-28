@@ -26,6 +26,7 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
     select: {
       nome: true,
       descricao: true,
+      cor: true,
       lista_entidade: {
         orderBy: { nome: 'asc' },
         select: {
@@ -51,7 +52,7 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
         ]}
       />
       <div className="flex flex-1 flex-col gap-6 p-4 pt-0 md:px-8">
-        <AreaCabecalho areaId={areaId} nome={area.nome} descricao={area.descricao} papel={papel} abaAtiva="entidades" />
+        <AreaCabecalho areaId={areaId} nome={area.nome} descricao={area.descricao} cor={area.cor} papel={papel} abaAtiva="entidades" />
 
         {area.lista_entidade.length === 0 ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-xl border border-dashed p-10 text-center">
@@ -78,7 +79,7 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
                 <PlusIcon />
                 Nova entidade
               </Link>
-            )}trado em	
+            )}
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
               {area.lista_entidade.map((entidade) => (
                 <EntidadeCard

@@ -1,6 +1,7 @@
 'use client';
 
 import { favoritarArea, registrarAcessoArea } from '@/app/actions/areas';
+import { PastaIcone } from '@/components/areas/pasta-icone';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import {
   SidebarGroup,
@@ -16,7 +17,7 @@ import {
 import { usePreferencia } from '@/hooks/use-preferencia';
 import type { AreaNavegacao } from '@/lib/acesso';
 import { cn } from '@/lib/utils_shadcn';
-import { ChevronRightIcon, ClockIcon, FolderIcon, FoldersIcon, HouseIcon, StarIcon, UsersIcon } from 'lucide-react';
+import { ChevronRightIcon, ClockIcon, FoldersIcon, HouseIcon, StarIcon, UsersIcon } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
@@ -152,7 +153,7 @@ export function NavMain({ lista_area }: { lista_area: AreaNavegacao[] }) {
                               title={area.nome}
                               isActive={area.id === areaAtual}
                               render={<Link href={`/dashboard/areas/${area.id}`} onClick={() => setOpenMobile(false)} />}>
-                              <FolderIcon className="fill-amber-400 stroke-amber-500 dark:fill-amber-500 dark:stroke-amber-600" />
+                              <PastaIcone cor={area.cor} />
                               <span>{area.nome}</span>
                             </SidebarMenuSubButton>
                             <SidebarMenuAction

@@ -1,9 +1,10 @@
+import { CompartilharDialog } from '@/components/compartilhamento/compartilhar-dialog';
 import { PageHeader } from '@/components/page-header';
 import { TelaRegistros } from '@/components/registros/tela-registros';
 import { chaveLayout } from '@/components/registros/tipos';
 import { Badge } from '@/components/ui/badge';
 import { buttonVariants } from '@/components/ui/button';
-import { papelArea, podeEditarRegistro } from '@/lib/acesso';
+import { acessoEntidade, filtrarCampo, podeEditarRegistro } from '@/lib/acesso';
 import { carregarLote, contarPendencia, listarRegraFormatacao, rotularFiltro } from '@/lib/consulta-registros';
 import { exigirSessao } from '@/lib/dal';
 import { agora } from '@/lib/datas';
@@ -28,10 +29,12 @@ export default async function Page({ params, searchParams }: Props) {
 
   if (!areaId || !entidadeId) notFound();
 
-  const papel = await papelArea(areaId, usuario.id);
+  const acesso = await acessoEntidade(entidadeId, usuario.id);
 
-  // Sem acesso e inexistente respondem igual, para não revelar que a área existe.
-  if (!papel) notFound();
+  // Sem acesso e inexistente respondem igual, para não revelar que a entidade existe.
+  if (!acesso || acesso.areaId !== areaId) notFound();
+
+  const { papel, lista_id_formulario, lista_id_campo } = acesso;
 
   const entidade = await prisma.entidade.findFirst({
     where: { id: entidadeId, Espaco_trabalho_id: areaId },
@@ -42,10 +45,12 @@ export default async function Page({ params, searchParams }: Props) {
 
   const busca = await searchParams;
   const podeEditar = podeEditarRegistro(papel);
-  const lista_campo = await listarCampo(entidadeId);
+  const lista_campo = filtrarCampo(acesso, await listarCampo(entidadeId));
   const lista_coluna = lista_campo.map((campo) => ({ chave: campo.chave, nome: campo.nome, tipo: campo.tipo, formato: campo.formato }));
   // Quem só lê também recebe os layouts: a tabela usa os rótulos do formulário.
-  const lista_layout = await listarLayout(entidadeId, lista_campo);
+  const lista_layout = (await listarLayout(entidadeId, lista_campo)).filter((layout) =>
+    podeEditar ? !lista_id_formulario || (layout.id !== null && lista_id_formulario.has(BigInt(layout.id))) : !lista_id_campo
+  );
   // Filtros da URL nunca são confiados: só colunas visíveis, operadores do tipo e valores válidos.
   const filtro = sanitizarFiltro(decodificarFiltro(parametro(busca[PARAMETRO_FILTRO])) ?? filtroPadrao(), lista_coluna);
 
@@ -54,7 +59,7 @@ export default async function Page({ params, searchParams }: Props) {
 
   const opcaoConsulta = { lote: Number.parseInt(parametro(busca.lote) ?? '1', 10) || 1, tudo: parametro(busca.tudo) === '1' };
 
-  const [consulta, rotuloPorId, lista_regra, totalEntidade, totalPendenciaPorLayout] = await Promise.all([
+  const [consulta, rotuloPorId, lista_regra_entidade, totalEntidade, totalPendenciaPorLayout] = await Promise.all([
     carregarLote(entidadeId, lista_campo, filtro, podeEditar ? lista_layout : [], opcaoConsulta),
     rotularFiltro(filtro, lista_campo),
     listarRegraFormatacao(entidadeId),
@@ -63,13 +68,16 @@ export default async function Page({ params, searchParams }: Props) {
   ]);
 
   const dono = papel === 'dono';
+  const lista_chave = new Set(lista_coluna.map((coluna) => coluna.chave));
+  const lista_regra = lista_regra_entidade.filter((regra) => lista_chave.has(regra.chave));
 
   return (
     <>
       <PageHeader
         trilha={[
           dono ? { titulo: 'Minhas áreas', href: '/dashboard' } : { titulo: 'Compartilhados comigo', href: '/dashboard/compartilhados' },
-          { titulo: entidade.espaco_trabalho.nome, href: `/dashboard/areas/${areaId}` },
+          // Quem recebeu só este item não abre a área dele.
+          ...(acesso.papelArea ? [{ titulo: entidade.espaco_trabalho.nome, href: `/dashboard/areas/${areaId}` }] : []),
           { titulo: entidade.nome },
         ]}
       />
@@ -79,12 +87,15 @@ export default async function Page({ params, searchParams }: Props) {
             <h1 className="truncate text-2xl font-semibold tracking-tight">{entidade.nome}</h1>
             {entidade.descricao && <p className="text-muted-foreground text-sm">{entidade.descricao}</p>}
           </div>
-          {!podeEditar && <Badge variant="secondary">Pode ver</Badge>}
+          {!dono && <Badge variant="secondary">{podeEditar ? 'Pode editar' : 'Pode ver'}</Badge>}
           {dono && (
-            <Link href={`/dashboard/areas/${areaId}/entidades/${entidadeId}/editar`} className={buttonVariants({ variant: 'outline', size: 'sm' })}>
-              <Settings2Icon />
-              Editar entidade
-            </Link>
+            <div className="flex flex-wrap gap-2">
+              <CompartilharDialog alvo={{ tipo: 'entidade', id: entidadeId.toString() }} nome={entidade.nome} />
+              <Link href={`/dashboard/areas/${areaId}/entidades/${entidadeId}/editar`} className={buttonVariants({ variant: 'outline', size: 'sm' })}>
+                <Settings2Icon />
+                Editar entidade
+              </Link>
+            </div>
           )}
         </div>
 

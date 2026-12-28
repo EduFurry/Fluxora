@@ -1,4 +1,5 @@
 import { AreaCabecalho } from '@/components/areas/area-cabecalho';
+import { CompartilharDialog } from '@/components/compartilhamento/compartilhar-dialog';
 import { PageHeader } from '@/components/page-header';
 import { buttonVariants } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -22,7 +23,10 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
   if (!papel) notFound();
 
   const [area, lista_formulario] = await Promise.all([
-    prisma.espaco_trabalho.findUniqueOrThrow({ where: { id: areaId }, select: { nome: true, descricao: true, _count: { select: { lista_entidade: true } } } }),
+    prisma.espaco_trabalho.findUniqueOrThrow({
+      where: { id: areaId },
+      select: { nome: true, descricao: true, cor: true, _count: { select: { lista_entidade: true } } },
+    }),
     prisma.formulario.findMany({
       where: { entidade: { Espaco_trabalho_id: areaId } },
       orderBy: { nome: 'asc' },
@@ -52,7 +56,7 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
         ]}
       />
       <div className="flex flex-1 flex-col gap-6 p-4 pt-0 md:px-8">
-        <AreaCabecalho areaId={areaId} nome={area.nome} descricao={area.descricao} papel={papel} abaAtiva="formularios" />
+        <AreaCabecalho areaId={areaId} nome={area.nome} descricao={area.descricao} cor={area.cor} papel={papel} abaAtiva="formularios" />
 
         {lista_formulario.length === 0 ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-xl border border-dashed p-10 text-center">
@@ -116,13 +120,16 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
                       <TableCell className="text-muted-foreground hidden sm:table-cell">{formatarData(formulario.criado_em)}</TableCell>
                       {dono && (
                         <TableCell>
-                          <Link
-                            href={`/dashboard/areas/${areaId}/formularios/${formulario.id}/editar`}
-                            className={buttonVariants({ variant: 'ghost', size: 'icon-sm' })}
-                            aria-label={`Editar ${formulario.nome}`}
-                            title="Editar formulário">
-                            <PencilIcon />
-                          </Link>
+                          <div className="flex justify-end gap-1">
+                            <CompartilharDialog alvo={{ tipo: 'formulario', id: formulario.id.toString() }} nome={formulario.nome} compacto />
+                            <Link
+                              href={`/dashboard/areas/${areaId}/formularios/${formulario.id}/editar`}
+                              className={buttonVariants({ variant: 'ghost', size: 'icon-sm' })}
+                              aria-label={`Editar ${formulario.nome}`}
+                              title="Editar formulário">
+                              <PencilIcon />
+                            </Link>
+                          </div>
                         </TableCell>
                       )}
                     </TableRow>

@@ -2,7 +2,7 @@
 
 import { Prisma } from '@/../prisma/prisma/client';
 import type { ColunaTabela } from '@/components/registros/tipos';
-import { papelEntidade } from '@/lib/acesso';
+import { acessoEntidade, podeUsarFormulario } from '@/lib/acesso';
 import { escaparLike } from '@/lib/consulta-registros';
 import { verificarSessao } from '@/lib/dal';
 import { hoje } from '@/lib/datas';
@@ -54,7 +54,7 @@ const NAO_ENCONTRADO = 'Campo não encontrado. Recarregue a página.';
 
 /**
  * Pesquisa registros da entidade de destino de um campo de relacionamento, com paginação no
- * banco. Quem acessa a entidade do campo pode pesquisar o destino (um nível, como no
+ * banco. Quem vê o campo pode pesquisar o destino (um nível, como no
  * compartilhamento). Procura o termo nos campos visíveis do destino e no número do registro.
  */
 export async function pesquisarRegistro(entrada: unknown): Promise<ResultadoPesquisa> {
@@ -69,12 +69,14 @@ export async function pesquisarRegistro(entrada: unknown): Promise<ResultadoPesq
   const { chave, termo } = resultado.data;
   const campo = await prisma.campo_entidade.findUnique({
     where: { chave },
-    select: { Entidade_id: true, Entidade_destino_id: true, tipo: true, excluido_em: true, entidade_destino: { select: { nome: true } } },
+    select: { id: true, Entidade_id: true, Entidade_destino_id: true, tipo: true, excluido_em: true, entidade_destino: { select: { nome: true } } },
   });
   const destinoId = campo?.tipo === 'relacionamento' && !campo.excluido_em ? campo.Entidade_destino_id : null;
 
+  const acesso = destinoId ? await acessoEntidade(campo!.Entidade_id, usuario.id) : null;
+
   // Campo inexistente, oculto ou sem acesso respondem igual.
-  if (!destinoId || !(await papelEntidade(campo!.Entidade_id, usuario.id))) return { erro: NAO_ENCONTRADO };
+  if (!destinoId || !acesso || (acesso.lista_id_campo && !acesso.lista_id_campo.has(campo!.id))) return { erro: NAO_ENCONTRADO };
 
   const lista_campo_destino = (await listarCampo(destinoId)).filter((item) => item.tipo !== 'relacionamento');
   const lista_condicao = [Prisma.sql`r.Entidade_id = ${destinoId}`];
@@ -101,7 +103,9 @@ export async function pesquisarRegistro(entrada: unknown): Promise<ResultadoPesq
   const lista_registro = await prisma.$queryRaw<{ id: bigint; dados: string }[]>`
     SELECT r.id, r.dados FROM registro r WHERE ${where} ORDER BY r.id DESC LIMIT ${POR_PAGINA} OFFSET ${(pagina - 1) * POR_PAGINA}`;
   const exibicao = (await chaveExibicao([destinoId])).get(destinoId);
-  const campoComRegra = await campoFormulario(campo!.Entidade_id, resultado.data.formulario, chave);
+  const campoComRegra = podeUsarFormulario(acesso, parseId(resultado.data.formulario))
+    ? await campoFormulario(campo!.Entidade_id, resultado.data.formulario, chave)
+    : null;
   // Colunas usadas nas regras vêm sempre: a pessoa vê por que um registro não pode ser escolhido.
   const lista_chave_regra = new Set(campoComRegra?.lista_regra.map((regra) => regra.atributo));
   const lista_coluna = lista_campo_destino.filter((item, i) => i < MAXIMO_COLUNA || lista_chave_regra.has(item.chave));

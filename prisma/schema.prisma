@@ -86,6 +86,8 @@ model espaco_trabalho {
   id                 BigInt           @id @default(autoincrement())
   nome               String           @db.VarChar(150)
   descricao          String?          @db.Text
+  /// Cor da pasta, de uma paleta fixa (`LISTA_COR_AREA`). O dono escolhe e todos veem.
+  cor                String           @default("amarelo") @db.VarChar(20)
   Usuario_criador_id BigInt
   criado_em          DateTime         @default(now()) @db.DateTime(3)
   lista_entidade     entidade[]

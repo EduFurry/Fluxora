@@ -12,6 +12,11 @@ Cada área de trabalho define as próprias **entidades** (Clientes, Produtos, Ve
 
 - **Login** com sessão no banco, cookie HttpOnly e token assinado. Não há cadastro público: a equipe de TI cria os usuários.
 - **Áreas de trabalho.** Funcionam como pastas do OneDrive empresarial: cada uma tem um dono e nasce particular.
+- **Configurações da área.** O dono muda o nome, a descrição e a cor da pasta.
+- **Compartilhamento.** O dono compartilha com pessoas específicas:
+  - a **área inteira**, para ver ou editar;
+  - uma **entidade**, só para ver;
+  - um **formulário**, para ver e alterar os registros por ele. As entidades que o formulário usa ficam visíveis, sem edição, em um só nível.
 - **Edição de entidades.** Os campos podem ser renomeados, adicionados ou ocultados.
 - **Construtor de formulários.** Os campos são arrastados para linhas de uma grade de 12 colunas, com larguras de 1/4, 1/3, 1/2, 2/3, 3/4 ou inteira, e podem ter rótulo próprio.
 - **Registros.** O formulário fica em cima e a tabela paginada embaixo. Clicar numa linha abre o registro para edição. A tabela usa os rótulos e a ordem do formulário.
