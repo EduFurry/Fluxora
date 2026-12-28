@@ -27,6 +27,13 @@ const EXPLICACAO: Record<AlvoCompartilhamento['tipo'], string | null> = {
   formulario: 'As pessoas veem os registros, só com os campos deste formulário, e podem cadastrar, editar e excluir.',
 };
 
+/** Antes dos nomes das entidades para as quais o item aponta. */
+const AVISO_ENTIDADE: Record<AlvoCompartilhamento['tipo'], string> = {
+  area: 'Pelos campos de objeto, as pessoas também pesquisam registros de entidades de outras áreas:',
+  entidade: 'Pelos campos de objeto, também pesquisam os registros de:',
+  formulario: 'Também passam a ver, sem editar:',
+};
+
 const lista_opcao = LISTA_PERMISSAO.map((permissao) => ({ valor: permissao, rotulo: ROTULO_PERMISSAO[permissao] }));
 
 const iniciais = (nome: string) => {
@@ -107,15 +114,15 @@ export function PainelCompartilhamento({ alvo: { tipo, id } }: { alvo: AlvoCompa
 
   return (
     <div className="grid min-w-0 gap-4">
-      {EXPLICACAO[tipo] && (
+      {(EXPLICACAO[tipo] || lista_entidade_visivel.length > 0) && (
         <p className="bg-muted/60 flex items-start gap-2 rounded-lg p-3 text-sm">
-          {tipo === 'entidade' ? <EyeIcon className="mt-0.5 size-4 shrink-0" /> : <PencilIcon className="mt-0.5 size-4 shrink-0" />}
+          {tipo === 'formulario' ? <PencilIcon className="mt-0.5 size-4 shrink-0" /> : <EyeIcon className="mt-0.5 size-4 shrink-0" />}
           <span>
             {EXPLICACAO[tipo]}
             {lista_entidade_visivel.length > 0 && (
               <>
                 {' '}
-                Também passam a ver, sem editar: <strong className="font-medium">{lista_entidade_visivel.join(', ')}</strong>.
+                {AVISO_ENTIDADE[tipo]} <strong className="font-medium">{lista_entidade_visivel.join(', ')}</strong>.
               </>
             )}
           </span>

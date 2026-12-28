@@ -207,11 +207,28 @@ model sessao {
   @@index([expira_em], map: "idx_sessao_expira")
 }
 
+/// Logins recusados, para limitar novas tentativas (`src/lib/limite-login.ts`). Linhas antigas são
+/// apagadas no próprio login.
+model tentativa_login {
+  id         BigInt   @id @default(autoincrement())
+  /// SHA-256 do e-mail digitado, exista a conta ou não: às vezes a pessoa digita a senha no lugar dele.
+  email_hash String   @db.Char(64)
+  /// Nulo = a hospedagem não informou o IP.
+  ip         String?  @db.VarChar(45)
+  criado_em  DateTime @default(now()) @db.DateTime(3)
+
+  @@index([email_hash, criado_em], map: "idx_tentativa_login_email")
+  @@index([ip, criado_em], map: "idx_tentativa_login_ip")
+  @@index([criado_em], map: "idx_tentativa_login_criado")
+}
+
 model usuario {
   id                                BigInt                        @id @default(autoincrement())
   nome                              String                        @db.VarChar(150)
   email                             String                        @unique(map: "uk_usuario_email") @db.VarChar(255)
   senha_hash                        String                        @db.VarChar(255)
+  /// Preenchido = sem acesso: a pessoa não entra e as sessões abertas deixam de valer. Os dados dela ficam.
+  desativado_em                     DateTime?                     @db.DateTime(3)
   lista_entidade                    entidade[]
   lista_espaco_trabalho             espaco_trabalho[]
   lista_formulario                  formulario[]

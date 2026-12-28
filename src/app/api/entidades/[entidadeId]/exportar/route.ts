@@ -4,10 +4,14 @@ import { verificarSessao } from '@/lib/dal';
 import { type ColunaExportada, exportar, nomeArquivo, TIPO_CONTEUDO } from '@/lib/exportacao';
 import { prisma } from '@/lib/prisma';
 import { listarCampo } from '@/lib/registros';
+import { lerJson } from '@/lib/requisicao';
 import { parseId } from '@/lib/schemas/comum';
 import { exportacaoSchema } from '@/lib/schemas/selecao';
 
 type Contexto = { params: Promise<{ entidadeId: string }> };
+
+/** Cabe a maior seleção aceita (50 mil IDs), com folga para colunas e filtros. */
+const TAMANHO_MAXIMO = 2 * 1024 * 1024;
 
 const erro = (mensagem: string, status: number) => Response.json({ erro: mensagem }, { status });
 
@@ -28,7 +32,7 @@ export async function POST(request: Request, { params }: Contexto) {
   // Inexistente e sem acesso respondem igual.
   if (!entidadeId || !entidade || !acesso) return erro('Entidade não encontrada.', 404);
 
-  const corpo = exportacaoSchema.safeParse(await request.json().catch(() => null));
+  const corpo = exportacaoSchema.safeParse(await lerJson(request, TAMANHO_MAXIMO));
 
   if (!corpo.success) return erro(corpo.error.issues[0]?.message ?? 'Pedido de exportação inválido.', 400);
 

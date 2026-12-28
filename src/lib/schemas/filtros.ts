@@ -13,7 +13,7 @@ export const COLUNA_SISTEMA = { criado_em: 'Cadastrado em', atualizado_em: 'Atua
 
 export type ColunaSistema = keyof typeof COLUNA_SISTEMA;
 
-export const ehColunaSistema = (coluna: string): coluna is ColunaSistema => coluna in COLUNA_SISTEMA;
+export const ehColunaSistema = (coluna: string): coluna is ColunaSistema => Object.hasOwn(COLUNA_SISTEMA, coluna);
 
 export const LISTA_OPERADOR_FILTRO = ['contem', 'nao_contem', 'igual', 'entre', 'sim', 'nao', 'algum_de', 'vazio', 'preenchido'] as const;
 

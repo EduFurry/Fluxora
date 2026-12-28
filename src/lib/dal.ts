@@ -12,14 +12,14 @@ import { cache } from 'react';
  * repetidas ao banco no mesmo render.
  *
  * @returns O usuário (`{ id, nome, email }`) ou `null` se não houver
- *          sessão válida ou o usuário não existir.
+ *          sessão válida ou o usuário não existir ou estiver desativado.
  */
 export const verificarSessao = cache(async () => {
   const sessao = await lerSessao();
 
   if (!sessao) return null;
 
-  const usuario = await prisma.usuario.findUnique({ where: { id: sessao.Usuario_id }, select: { id: true, nome: true, email: true } });
+  const usuario = await prisma.usuario.findUnique({ where: { id: sessao.Usuario_id, desativado_em: null }, select: { id: true, nome: true, email: true } });
 
   if (!usuario) return null;
   else return usuario;

@@ -81,15 +81,23 @@ export function exportar(opcao: Opcao): ReadableStream<Uint8Array> {
 // ---------------------------------------------------------------- CSV
 
 /**
+ * Texto que a planilha não executa como fórmula: ganha um apóstrofo onde uma começaria.
+ *
+ * Isso vale também depois de `;`, `,`, tabulação e quebra de linha, porque a planilha pode dividir
+ * as colunas por outro caractere que não o escolhido (o Excel em português espera `;`). Ali,
+ * `+`, `-` e `@` só contam se chamarem uma função: são comuns em telefones, listas e perfis.
+ */
+const semFormula = (texto: string) => texto.replace(/^[=+\-@\t\r]/, "'$&").replace(/([;,\t\r\n][ "]*)(?==|[+\-@][^;,\t\r\n]*(?:\p{L} *\(|\|))/gu, "$1'");
+
+/**
  * CSV com BOM (o Excel reconhece o UTF-8). Com divisor diferente de vírgula, números usam
  * vírgula decimal, como o Excel em português espera. Moeda sai só com o número (sem símbolo, para
- * a planilha somar) e percentual com "%". Textos que começam com = + - @ ganham
- * um apóstrofo, para a planilha não executá-los como fórmula.
+ * a planilha somar) e percentual com "%". Textos passam por `semFormula`.
  */
 async function* csv({ divisor, lista_coluna, lista_campo, lista_id }: Opcao) {
   const virgulaDecimal = divisor !== ',';
   const celula = (texto: string) => (/["\r\n]/.test(texto) || texto.includes(divisor) ? `"${texto.replace(/"/g, '""')}"` : texto);
-  const texto = (valor: string) => celula(/^[=+\-@\t\r]/.test(valor) ? `'${valor}` : valor);
+  const texto = (valor: string) => celula(semFormula(valor));
 
   function formatar({ tipo, formato }: ColunaExportada, valor: unknown) {
     if (vazio(valor)) return '';

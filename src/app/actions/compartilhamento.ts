@@ -21,7 +21,7 @@ export type ResultadoCompartilhamento =
       lista_pessoa: PessoaComAcesso[];
       /** Quem já acessa o item por ter recebido a área inteira. */
       lista_pessoa_area: PessoaComAcesso[];
-      /** Entidades que o formulário também libera, só para leitura (um nível). */
+      /** Entidades de fora do item que a pessoa também passa a ver, pelos campos de objeto (um nível). */
       lista_entidade_visivel: string[];
     };
 
@@ -50,6 +50,24 @@ async function areaDono({ tipo, id }: Alvo, usuarioId: bigint): Promise<bigint |
   return entidade?.Espaco_trabalho_id ?? null;
 }
 
+/** Entidades para as quais o item aponta: quem o recebe pesquisa os registros delas. */
+async function listarEntidadeVisivel({ tipo, id }: Alvo) {
+  const campo = {
+    area: { entidade: { Espaco_trabalho_id: id } },
+    entidade: { Entidade_id: id },
+    formulario: { lista_campo_formulario: { some: { Formulario_id: id } } },
+  }[tipo];
+  // O que já vem no próprio item não precisa de aviso.
+  const fora = { area: { Espaco_trabalho_id: { not: id } }, entidade: { id: { not: id } }, formulario: {} }[tipo];
+  const lista_entidade = await prisma.entidade.findMany({
+    where: { ...fora, lista_campo_referencia: { some: { excluido_em: null, ...campo } } },
+    orderBy: { nome: 'asc' },
+    select: { nome: true },
+  });
+
+  return lista_entidade.map((entidade) => entidade.nome);
+}
+
 /** Pessoas com acesso ao item. Só o dono consulta. */
 export async function listarCompartilhamento(entrada: unknown): Promise<ResultadoCompartilhamento> {
   const usuario = await verificarSessao();
@@ -63,32 +81,22 @@ export async function listarCompartilhamento(entrada: unknown): Promise<Resultad
   if (!alvo || !areaId) return { erro: SEM_PERMISSAO };
 
   const orderBy = { usuario: { nome: 'asc' } } as const;
+  const lista_entidade_visivel = await listarEntidadeVisivel(alvo);
   const lista_membro = (
     await prisma.membro_espaco.findMany({ where: { Espaco_trabalho_id: areaId }, orderBy, select: { permissao: true, usuario: selecaoPessoa } })
   ).map((membro) => paraPessoa(membro.usuario, membro.permissao));
 
-  if (alvo.tipo === 'area') return { lista_pessoa: lista_membro, lista_pessoa_area: [], lista_entidade_visivel: [] };
+  if (alvo.tipo === 'area') return { lista_pessoa: lista_membro, lista_pessoa_area: [], lista_entidade_visivel };
 
   if (alvo.tipo === 'entidade') {
     const lista_item = await prisma.compartilhamento_entidade.findMany({ where: { Entidade_id: alvo.id }, orderBy, select: { usuario: selecaoPessoa } });
 
-    return { lista_pessoa: lista_item.map((item) => paraPessoa(item.usuario, 'leitura')), lista_pessoa_area: lista_membro, lista_entidade_visivel: [] };
+    return { lista_pessoa: lista_item.map((item) => paraPessoa(item.usuario, 'leitura')), lista_pessoa_area: lista_membro, lista_entidade_visivel };
   }
 
-  const [lista_item, lista_entidade] = await Promise.all([
-    prisma.compartilhamento_formulario.findMany({ where: { Formulario_id: alvo.id }, orderBy, select: { usuario: selecaoPessoa } }),
-    prisma.entidade.findMany({
-      where: { lista_campo_referencia: { some: { excluido_em: null, lista_campo_formulario: { some: { Formulario_id: alvo.id } } } } },
-      orderBy: { nome: 'asc' },
-      select: { nome: true },
-    }),
-  ]);
+  const lista_item = await prisma.compartilhamento_formulario.findMany({ where: { Formulario_id: alvo.id }, orderBy, select: { usuario: selecaoPessoa } });
 
-  return {
-    lista_pessoa: lista_item.map((item) => paraPessoa(item.usuario, 'edicao')),
-    lista_pessoa_area: lista_membro,
-    lista_entidade_visivel: lista_entidade.map((entidade) => entidade.nome),
-  };
+  return { lista_pessoa: lista_item.map((item) => paraPessoa(item.usuario, 'edicao')), lista_pessoa_area: lista_membro, lista_entidade_visivel };
 }
 
 /** Procura funcionários pelo nome ou e-mail, para compartilhar com eles. */
@@ -99,7 +107,7 @@ export async function buscarUsuario(entrada: unknown): Promise<Pessoa[]> {
   if (!usuario || !resultado.success) return [];
 
   const lista_usuario = await prisma.usuario.findMany({
-    where: { id: { not: usuario.id }, OR: [{ nome: { contains: resultado.data } }, { email: { contains: resultado.data } }] },
+    where: { id: { not: usuario.id }, desativado_em: null, OR: [{ nome: { contains: resultado.data } }, { email: { contains: resultado.data } }] },
     orderBy: { nome: 'asc' },
     take: 8,
     ...selecaoPessoa,
@@ -125,7 +133,7 @@ export async function compartilhar(entrada: unknown): Promise<EstadoAcao> {
 
   if (!(await areaDono(alvo, usuario.id))) return { erro: SEM_PERMISSAO };
   if (Usuario_id === usuario.id) return { erro: 'Você já é o dono deste item.' };
-  if (!(await prisma.usuario.count({ where: { id: Usuario_id } }))) return { erro: 'Pessoa não encontrada.' };
+  if (!(await prisma.usuario.count({ where: { id: Usuario_id, desativado_em: null } }))) return { erro: 'Pessoa não encontrada.' };
 
   try {
     if (alvo.tipo === 'area')

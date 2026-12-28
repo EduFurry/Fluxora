@@ -1,8 +1,9 @@
 import 'server-only';
 
 import { prisma } from '@/lib/prisma';
+import { lerIp } from '@/lib/requisicao';
 import { SignJWT, jwtVerify } from 'jose';
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import { randomUUID } from 'node:crypto';
 
 const segredo = process.env.SESSION_SECRET;
@@ -47,15 +48,19 @@ async function lerToken(token: string) {
 /**
  * Cria uma sessão para o usuário: persiste no banco, gera o JWT e
  * grava o cookie `httpOnly` no cliente. Banco, token e cookie usam
- * a mesma expiração, definida por `SESSION_DURATION`.
+ * a mesma expiração, definida por `SESSION_DURATION`. Guarda de onde
+ * veio o login e aproveita para apagar as sessões vencidas de todos.
  *
  * @param usuarioId - ID do usuário dono da sessão.
  */
 export async function criarSessao(usuarioId: bigint) {
   const expiraEm = new Date(Date.now() + DURACAO_SESSAO);
   const sessaoId = randomUUID();
+  const cabecalho = await headers();
+  const origem = { ip: lerIp(cabecalho), user_agent: cabecalho.get('user-agent')?.slice(0, 500) };
 
-  await prisma.sessao.create({ data: { id: sessaoId, Usuario_id: usuarioId, expira_em: expiraEm } });
+  await prisma.sessao.deleteMany({ where: { expira_em: { lt: new Date() } } });
+  await prisma.sessao.create({ data: { id: sessaoId, Usuario_id: usuarioId, expira_em: expiraEm, ...origem } });
 
   const token = await assinarToken(sessaoId, expiraEm);
   const cookieStore = await cookies();

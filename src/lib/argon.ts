@@ -4,7 +4,7 @@ import * as argon from 'argon2';
 
 const SEGREDO_ARGON = process.env.ARGON_SECRET;
 
-if (!SEGREDO_ARGON) throw new Error('argon não foi configurada.');
+if (!SEGREDO_ARGON) throw new Error('ARGON_SECRET não foi configurada.');
 
 export async function gerarHash(senha: string) {
   const config: argon.HashOptions = {

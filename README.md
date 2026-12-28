@@ -10,7 +10,7 @@ Cada área de trabalho define as próprias **entidades** (Clientes, Produtos, Ve
 
 ### Já implementado
 
-- **Login** com sessão no banco, cookie HttpOnly e token assinado. Não há cadastro público: a equipe de TI cria os usuários.
+- **Login** com sessão no banco, cookie HttpOnly e token assinado. Tentativas erradas são limitadas por conta e por IP. Não há cadastro público: a equipe de TI cria os usuários.
 - **Áreas de trabalho.** Funcionam como pastas do OneDrive empresarial: cada uma tem um dono e nasce particular.
 - **Configurações da área.** O dono muda o nome, a descrição e a cor da pasta.
 - **Compartilhamento.** O dono compartilha com pessoas específicas:
@@ -83,16 +83,102 @@ Pré-requisitos: Node.js, Docker e um certificado HTTPS local. O script `dev` us
    npm run dev
    ```
 
-5. **Usuário de teste.** Fora de produção, `GET /api/usuario` cria um usuário de teste. Em produção, os usuários são criados por script direto no banco.
+5. **Primeiro usuário.**
+
+   ```bash
+   npm run usuario -- criar "Seu Nome" voce@empresa.com
+   ```
 
 ### Scripts
 
 | Comando | O que faz |
 |---|---|
 | `npm run dev` | Servidor de desenvolvimento (HTTPS, porta 5500) |
-| `npm run build` | Build de produção |
+| `npm run build` | Gera o cliente do Prisma e compila para produção |
 | `npm run start` | Servidor de produção |
 | `npm run format` | Formata o código com Prettier |
+| `npm run usuario` | Cadastro de usuários pela TI (veja abaixo) |
+
+### Usuários
+
+Não há tela de cadastro. A equipe de TI usa o script, que pede a senha sem mostrá-la (ou gera uma):
+
+```bash
+npm run usuario -- criar "Nome Completo" email@empresa.com
+npm run usuario -- senha email@empresa.com       # troca a senha e encerra as sessões
+npm run usuario -- desativar email@empresa.com   # retira o acesso e encerra as sessões; os dados ficam
+npm run usuario -- reativar email@empresa.com
+npm run usuario -- listar
+```
+
+Com `--sql`, ele escreve os comandos em vez de acessar o banco. É assim que se usa em produção.
+
+## Publicar na Hostinger, com DNS na Cloudflare
+
+Vale para os planos web e cloud. O hPanel instala, compila e publica o app sozinho, em `domains/<domínio>/hbuilds/current/nodejs`, fora da pasta pública. Não copie o projeto para `public_html` nem escreva o `.htaccess` à mão: a Hostinger gera esse arquivo e o refaz nos deploys.
+
+### 1. Banco
+
+1. No hPanel, crie o banco e o usuário dele. Na senha, use só letras e números: `$` e `#` têm outro sentido em arquivos `.env`.
+2. No computador, gere a estrutura e importe o arquivo no banco, pelo hPanel ou pelo phpMyAdmin:
+
+   ```bash
+   npx prisma migrate diff --from-empty --to-schema prisma/schema.prisma --script -o fluxora.sql
+   ```
+
+3. Mude o acesso do usuário do banco para leitura e escrita (*Read and write*). O app não precisa alterar a estrutura.
+
+### 2. Aplicação
+
+1. Crie um site do tipo **Node.js** importando este repositório, com **Node.js 24**. O hPanel detecta o Next.js, o build (`npm run build`) e a saída (`.next`).
+2. Preencha as variáveis, que vêm do `.env.example`:
+
+   | Variável | Valor |
+   |---|---|
+   | `DB_HOST`, `DB_PORT` | `127.0.0.1` (não `localhost`) e `3306` |
+   | `DB_NAME`, `DB_USER`, `DB_PASSWORD` | os criados no hPanel |
+   | `SESSION_SECRET`, `ARGON_SECRET` | um valor novo para cada: `openssl rand -base64 48` |
+   | `COOKIE_NAME`, `SESSION_DURATION` | ex.: `fluxora_sessao` e `604800000` (7 dias) |
+
+   Guarde o `ARGON_SECRET` num cofre de senhas. Sem ele, nenhuma senha cadastrada volta a funcionar.
+3. Desligue as prévias de pull request (*Turn off pull request previews*). Elas compilam o código de quem abre o pull request na sua conta, e a Hostinger não informa se isso inclui pessoas de fora.
+
+### 3. Primeiro usuário
+
+Crie no computador um `.env.producao` só com o `ARGON_SECRET` da produção (o Git ignora o arquivo) e rode:
+
+```bash
+npm run usuario -- criar "Nome Completo" email@empresa.com --sql --env .env.producao
+```
+
+Cole o resultado na aba **SQL** do phpMyAdmin. As outras operações funcionam do mesmo jeito. Não leve os usuários do banco local para a produção.
+
+### 4. Cloudflare
+
+1. **DNS:** aponte o domínio (`A`) para o IP da hospedagem e o `www` (`CNAME`) para o domínio.
+2. **Certificado:** crie um em *SSL/TLS → Origin Server* e importe no hPanel, em *Security → SSL → Import SSL* (remova antes o que já estiver instalado). Deixe a validade em 15 anos: a Hostinger não renova certificados importados. O gratuito da Hostinger precisa do domínio apontado para ela para se renovar e, com o proxy ligado, ele aponta para a Cloudflare.
+3. **Proxy:** ligue a nuvem laranja nos dois registros e escolha o modo **Full (strict)**. Nunca use *Flexible*: o trecho até a Hostinger ficaria sem criptografia.
+4. **HTTPS e `www`:** ligue *Always Use HTTPS* e redirecione o `www` para o domínio (*Rules → Redirect Rules*). Cada endereço rodaria um processo separado do app.
+5. **Limite de requisições:** em *Security → WAF → Rate limiting rules*, bloqueie quem passar de 10 requisições em 10 segundos no caminho `/api/usuario`. O app já limita as tentativas; esta regra barra o excesso antes de chegar nele.
+6. **Desligue** a *Email Address Obfuscation*, na Cloudflare, e a CDN da Hostinger. A primeira altera o HTML das telas que mostram e-mails. Com a segunda, todos parecem vir dos mesmos IPs, e o limite de tentativas passaria a valer para todos juntos.
+
+### 5. Conferir
+
+- `https://<domínio>/.env` e `https://<domínio>/package.json` não abrem.
+- Depois de entrar, `SELECT ip FROM sessao ORDER BY criado_em DESC LIMIT 1` mostra o **seu** IP. Se vier nulo ou de outra pessoa, o limite por IP não está funcionando (o limite por conta continua).
+- Se o login responder "Não foi possível entrar agora", confira as variáveis `DB_*`. O motivo fica nos *Runtime Logs*.
+- O backup automático está ligado no hPanel: no Fluxora, exclusões são definitivas.
+
+### Atualizações
+
+Um `git push` na branch conectada publica a versão nova. Se o `schema.prisma` mudou, aplique antes a diferença no banco (com o acesso do usuário em *Full access* durante a mudança):
+
+```bash
+git show <commit publicado>:prisma/schema.prisma > anterior.prisma
+npx prisma migrate diff --from-schema anterior.prisma --to-schema prisma/schema.prisma --script
+```
+
+Leia o SQL antes de rodar: um `DROP` apaga dados.
 
 ## Estrutura
 
@@ -100,6 +186,8 @@ Pré-requisitos: Node.js, Docker e um certificado HTTPS local. O script `dev` us
 prisma/
   schema.prisma      # fonte da verdade do banco
   migracoes/         # scripts que transformam dados existentes
+scripts/
+  usuario.mjs        # cadastro de usuários pela TI
 src/
   app/
     actions/         # Server Actions (entidades, formulários, registros)
@@ -111,6 +199,7 @@ src/
     schemas/         # validações zod
     acesso.ts        # permissões por área, entidade e formulário
     integridade.ts   # transações, travas e checagem de referências
+    limite-login.ts  # limite de tentativas de login
     session.ts       # sessão e cookie
 ```
 
@@ -131,7 +220,8 @@ src/
   - `membro_espaco`;
   - `compartilhamento_entidade`;
   - `compartilhamento_formulario`;
-  - `sessao`.
+  - `sessao`;
+  - `tentativa_login`.
 
 ### Migrações de dados
 
