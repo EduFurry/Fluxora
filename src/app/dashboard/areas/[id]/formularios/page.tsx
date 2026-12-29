@@ -1,5 +1,5 @@
 import { AreaCabecalho } from '@/components/areas/area-cabecalho';
-import { CompartilharDialog } from '@/components/compartilhamento/compartilhar-dialog';
+import { MenuItem } from '@/components/menu-item';
 import { PageHeader } from '@/components/page-header';
 import { buttonVariants } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -8,7 +8,7 @@ import { exigirSessao } from '@/lib/dal';
 import { formatarData } from '@/lib/helpers';
 import { prisma } from '@/lib/prisma';
 import { parseId } from '@/lib/schemas/comum';
-import { ClipboardListIcon, PencilIcon, PlusIcon } from 'lucide-react';
+import { ClipboardListIcon, PlusIcon } from 'lucide-react';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 
@@ -120,16 +120,11 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
                       <TableCell className="text-muted-foreground hidden sm:table-cell">{formatarData(formulario.criado_em)}</TableCell>
                       {dono && (
                         <TableCell>
-                          <div className="flex justify-end gap-1">
-                            <CompartilharDialog alvo={{ tipo: 'formulario', id: formulario.id.toString() }} nome={formulario.nome} compacto />
-                            <Link
-                              href={`/dashboard/areas/${areaId}/formularios/${formulario.id}/editar`}
-                              className={buttonVariants({ variant: 'ghost', size: 'icon-sm' })}
-                              aria-label={`Editar ${formulario.nome}`}
-                              title="Editar formulário">
-                              <PencilIcon />
-                            </Link>
-                          </div>
+                          <MenuItem
+                            alvo={{ tipo: 'formulario', id: formulario.id.toString() }}
+                            nome={formulario.nome}
+                            href={`/dashboard/areas/${areaId}/formularios/${formulario.id}/editar`}
+                          />
                         </TableCell>
                       )}
                     </TableRow>

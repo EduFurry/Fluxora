@@ -1,17 +1,24 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useLayoutEffect, useState } from 'react';
 
 /**
- * Estado guardado no navegador (localStorage), como as preferências de exibição da tabela.
+ * Estado guardado no navegador, como as preferências de exibição da tabela: para sempre
+ * (`localStorage`) ou só enquanto a aba estiver aberta (`sessionStorage`).
  * Começa com o padrão (igual ao do servidor) e lê o valor salvo depois de montar.
  */
-export function usePreferencia<T>(chave: string, padrao: T, validar: (valor: unknown) => valor is T) {
+export function usePreferencia<T>(
+  chave: string,
+  padrao: T,
+  validar: (valor: unknown) => valor is T,
+  armazenamento: 'localStorage' | 'sessionStorage' = 'localStorage'
+) {
   const [valor, setValor] = useState<T>(padrao);
 
-  useEffect(() => {
+  // Antes de pintar a tela, para a tabela não aparecer com o padrão e mudar em seguida.
+  useLayoutEffect(() => {
     try {
-      const salvo = window.localStorage.getItem(chave);
+      const salvo = window[armazenamento].getItem(chave);
       const lido = salvo === null ? null : JSON.parse(salvo);
 
       // Ler o salvo só depois de montar evita diferença entre o HTML do servidor e o do navegador.
@@ -20,19 +27,19 @@ export function usePreferencia<T>(chave: string, padrao: T, validar: (valor: unk
       // Valor corrompido: fica o padrão.
     }
     // `validar` é estável na prática; só a chave importa.
-  }, [chave]);
+  }, [chave, armazenamento]);
 
   const alterar = useCallback(
     (novo: T) => {
       setValor(novo);
 
       try {
-        window.localStorage.setItem(chave, JSON.stringify(novo));
+        window[armazenamento].setItem(chave, JSON.stringify(novo));
       } catch {
         // Armazenamento cheio ou bloqueado: vale só nesta tela.
       }
     },
-    [chave]
+    [chave, armazenamento]
   );
 
   return [valor, alterar] as const;

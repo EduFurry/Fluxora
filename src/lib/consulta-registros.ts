@@ -389,6 +389,8 @@ async function montarLinha(lista_id: bigint[], lista_campo: CampoEntidade[], lis
         relacionamentoPorChave: registro.relacionamentoPorChave,
         criadoEm: formatarDataHora(registro.criado_em),
         atualizadoEm: formatarDataHora(registro.atualizado_em),
+        instanteCriacao: registro.criado_em.getTime(),
+        instanteAtualizacao: registro.atualizado_em.getTime(),
         atualizadoPor: registro.atualizado_por,
         lista_dia: registro.lista_dia,
         pendenciaPorLayout: Object.fromEntries(

@@ -1,7 +1,9 @@
 'use client';
 
 import { excluirListaRegistro } from '@/app/actions/registros';
+import { CabecalhoColuna, EscolhaColunas } from '@/components/registros/cabecalho-coluna';
 import { formatarCelula, valorCelula, valorResumo } from '@/components/registros/celulas';
+import { ehListaChave, ehOrdem, LISTA_COLUNA_FIXA, ordenarRegistro, type ChaveFixa, type Ordem } from '@/components/registros/colunas';
 import { Escolha } from '@/components/registros/escolha';
 import { ExportarRegistros } from '@/components/registros/exportar-registros';
 import { IconeProblemas } from '@/components/registros/icone-problemas';
@@ -51,6 +53,7 @@ const ehResumo = (valor: unknown): valor is Record<string, FuncaoResumo> =>
 
 type Props = {
   entidadeId: string;
+  /** Todas as colunas que a pessoa pode ver; ela escolhe quais ficam na tela. */
   lista_coluna: ColunaTabela[];
   /** O lote inteiro carregado do banco; a tabela pagina dentro dele. */
   lista_registro: RegistroTabela[];
@@ -71,16 +74,23 @@ type Props = {
 /** Marcados um a um (IDs), ou todos os que atendem aos filtros no banco, carregados ou não. */
 type Marcacao = { tipo: 'banco' } | { tipo: 'ids'; lista_id: Set<string> };
 
+const CELULA_FIXA: Record<ChaveFixa, { classe: string; ler: (registro: RegistroTabela) => string }> = {
+  criado_em: { classe: 'text-right tabular-nums', ler: (registro) => registro.criadoEm },
+  atualizado_em: { classe: 'text-right tabular-nums', ler: (registro) => registro.atualizadoEm },
+  atualizado_por: { classe: 'max-w-48 truncate', ler: (registro) => registro.atualizadoPor },
+};
+
 const NENHUM: Marcacao = { tipo: 'ids', lista_id: new Set() };
 
 /**
- * Tabela de registros paginada no navegador. No rodapé, resumos por coluna (soma, média...):
+ * Tabela de registros paginada no navegador. A ordem vale para o lote carregado inteiro, não só
+ * para a página, e fica guardada na sessão com as colunas ocultas. No rodapé, resumos por coluna (soma, média...):
  * com mais de uma página, uma linha resume a página e outra o lote carregado inteiro.
  */
 export function TabelaRegistros({
   entidadeId,
-  lista_coluna,
-  lista_registro,
+  lista_coluna: lista_coluna_total,
+  lista_registro: lista_registro_original,
   lista_regra,
   formulario,
   selecionado,
@@ -94,6 +104,42 @@ export function TabelaRegistros({
   const [linhaPorPagina, setLinhaPorPagina] = usePreferencia('fluxora:linhas-por-pagina', LINHA_POR_PAGINA_PADRAO, ehLinhaPorPagina);
   const [resumoPorColuna, setResumoPorColuna] = usePreferencia<Record<string, FuncaoResumo>>(`fluxora:resumos:${entidadeId}`, {}, ehResumo);
   const [paginaEscolhida, setPagina] = useState(1);
+
+  // ------------------------------------------------------------ colunas e ordem (só nesta sessão)
+  const [ordem, setOrdem] = usePreferencia<Ordem | null>(`fluxora:ordem:${entidadeId}`, null, ehOrdem, 'sessionStorage');
+  const [lista_oculta, setListaOculta] = usePreferencia<string[]>(`fluxora:colunas-ocultas:${entidadeId}`, [], ehListaChave, 'sessionStorage');
+
+  const lista_coluna = useMemo(() => {
+    const lista_visivel = lista_coluna_total.filter((coluna) => !lista_oculta.includes(coluna.chave));
+
+    // As que sobravam podem ter sido excluídas da entidade: melhor mostrar tudo que uma tabela sem dados.
+    return lista_visivel.length ? lista_visivel : lista_coluna_total;
+  }, [lista_coluna_total, lista_oculta]);
+  const lista_coluna_fixa = LISTA_COLUNA_FIXA.filter((coluna) => !lista_oculta.includes(coluna.chave));
+  const lista_chave_visivel = new Set<string>([...lista_coluna, ...lista_coluna_fixa].map((coluna) => coluna.chave));
+  /** Pelo menos um campo da entidade fica na tela. */
+  const podeOcultar = (chave: string) => lista_coluna.length > 1 || lista_coluna[0]?.chave !== chave;
+
+  const lista_registro = useMemo(
+    () => ordenarRegistro(lista_registro_original, ordem, lista_coluna_total),
+    [lista_registro_original, ordem, lista_coluna_total]
+  );
+
+  function ordenar(nova: Ordem | null) {
+    setOrdem(nova);
+    setPagina(1);
+  }
+
+  function alternarColuna(chave: string, visivel: boolean) {
+    // Parte do que está na tela, e não do que foi guardado, que pode citar campos excluídos.
+    const lista_nova = [...lista_coluna_total, ...LISTA_COLUNA_FIXA]
+      .map((coluna) => coluna.chave)
+      .filter((item) => (item === chave ? !visivel : !lista_chave_visivel.has(item)));
+
+    setListaOculta(lista_nova);
+    // Sem a coluna na tela, não daria para ver por que a tabela está nessa ordem.
+    if (!visivel && ordem?.chave === chave) ordenar(null);
+  }
 
   const totalPagina = Math.max(1, Math.ceil(lista_registro.length / linhaPorPagina));
   const pagina = Math.min(paginaEscolhida, totalPagina);
@@ -223,17 +269,17 @@ export function TabelaRegistros({
             </TableCell>
           );
         })}
-        <TableCell colSpan={3} />
+        {lista_coluna_fixa.length > 0 && <TableCell colSpan={lista_coluna_fixa.length} />}
       </TableRow>
     );
   }
 
   return (
     <section
-      className={cn('grid min-w-0 gap-2 transition-opacity', carregando && 'pointer-events-none opacity-60')}
+      className={cn('grid min-w-0 grid-cols-1 gap-2 transition-opacity', carregando && 'pointer-events-none opacity-60')}
       aria-label="Registros"
       aria-busy={carregando}>
-      {quantidade > 0 ? (
+      {quantidade > 0 && (
         <div
           className="border-primary/30 bg-primary/5 flex flex-wrap items-center gap-2 rounded-lg border px-3 py-1.5 text-sm"
           role="region"
@@ -273,13 +319,23 @@ export function TabelaRegistros({
             </Button>
           </div>
         </div>
-      ) : (
-        aoSelecionar && (
-          <p className="text-muted-foreground text-xs">
-            Clique em uma linha para editar o registro. Use as caixas da coluna # para exportar ou excluir vários.
-          </p>
-        )
       )}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-muted-foreground min-w-0 flex-1 text-xs">
+          Clique no nome de uma coluna para ordenar os registros carregados.
+          {aoSelecionar && ' Clique em uma linha para editar o registro. Use as caixas da coluna # para exportar ou excluir vários.'}
+        </p>
+        <EscolhaColunas
+          lista_coluna={[...lista_coluna_total, ...LISTA_COLUNA_FIXA].map(({ chave, nome }) => ({
+            chave,
+            nome,
+            visivel: lista_chave_visivel.has(chave),
+            podeOcultar: podeOcultar(chave),
+          }))}
+          aoAlternar={alternarColuna}
+          aoMostrarTodas={() => setListaOculta([])}
+        />
+      </div>
       {exportacao && (
         <ExportarRegistros
           aberto
@@ -331,14 +387,17 @@ export function TabelaRegistros({
                   <span className="text-muted-foreground ml-auto text-xs">#</span>
                 </div>
               </TableHead>
-              {lista_coluna.map((coluna) => (
-                <TableHead key={coluna.chave} className={cn(ehNumerico(coluna.tipo) && 'text-right')}>
-                  {coluna.nome}
-                </TableHead>
+              {[...lista_coluna, ...lista_coluna_fixa].map((coluna) => (
+                <CabecalhoColuna
+                  key={coluna.chave}
+                  coluna={coluna}
+                  aDireita={ehNumerico(coluna.tipo) || coluna.chave === 'criado_em' || coluna.chave === 'atualizado_em'}
+                  ordem={ordem}
+                  aoOrdenar={ordenar}
+                  podeOcultar={podeOcultar(coluna.chave)}
+                  aoOcultar={() => alternarColuna(coluna.chave, false)}
+                />
               ))}
-              <TableHead className="text-right">Cadastrado em</TableHead>
-              <TableHead className="text-right">Atualizado em</TableHead>
-              <TableHead>Atualizado por</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -402,9 +461,11 @@ export function TabelaRegistros({
                       </TableCell>
                     );
                   })}
-                  <TableCell className="text-muted-foreground text-right tabular-nums">{registro.criadoEm}</TableCell>
-                  <TableCell className="text-muted-foreground text-right tabular-nums">{registro.atualizadoEm}</TableCell>
-                  <TableCell className="text-muted-foreground max-w-48 truncate">{registro.atualizadoPor}</TableCell>
+                  {lista_coluna_fixa.map(({ chave }) => (
+                    <TableCell key={chave} className={cn('text-muted-foreground', CELULA_FIXA[chave].classe)}>
+                      {CELULA_FIXA[chave].ler(registro)}
+                    </TableCell>
+                  ))}
                 </TableRow>
               );
             })}

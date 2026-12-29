@@ -33,6 +33,9 @@ export type RegistroTabela = {
   relacionamentoPorChave: Record<string, RelacionamentoTabela>;
   criadoEm: string;
   atualizadoEm: string;
+  /** Os mesmos momentos em milissegundos, para ordenar. */
+  instanteCriacao: number;
+  instanteAtualizacao: number;
   /** Última pessoa que cadastrou ou alterou o registro. */
   atualizadoPor: string;
   /** Dias (`AAAA-MM-DD`) em que foi cadastrado e alterado pela última vez. */

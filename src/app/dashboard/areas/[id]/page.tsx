@@ -84,6 +84,8 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
               {area.lista_entidade.map((entidade) => (
                 <EntidadeCard
                   key={entidade.id}
+                  id={entidade.id}
+                  dono={dono}
                   href={`/dashboard/areas/${areaId}/entidades/${entidade.id}`}
                   nome={entidade.nome}
                   descricao={entidade.descricao}

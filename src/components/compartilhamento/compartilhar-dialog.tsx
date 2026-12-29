@@ -12,24 +12,15 @@ const DESCRICAO: Record<AlvoCompartilhamento['tipo'], string> = {
   formulario: 'Compartilhar um formulário permite ver e alterar os dados.',
 };
 
-type Props = {
-  alvo: AlvoCompartilhamento;
-  nome: string;
-  /** Só o ícone, para usar em linhas de tabela. */
-  compacto?: boolean;
-};
+type Props = { alvo: AlvoCompartilhamento; nome: string };
 
-/** Botão "Compartilhar" com a janela de pessoas. Mostre só ao dono (o servidor confere de novo). */
-export function CompartilharDialog({ alvo, nome, compacto }: Props) {
+type JanelaProps = Props & { open?: boolean; onOpenChange?: (aberta: boolean) => void; children?: React.ReactNode };
+
+/** Janela de compartilhamento. Em `children` vai o botão que a abre, se ela não for controlada por fora. */
+export function JanelaCompartilhamento({ alvo, nome, children, ...props }: JanelaProps) {
   return (
-    <Dialog>
-      <DialogTrigger
-        render={
-          compacto ? <Button variant="ghost" size="icon-sm" aria-label={`Compartilhar ${nome}`} title="Compartilhar" /> : <Button variant="outline" size="sm" />
-        }>
-        <Share2Icon />
-        {!compacto && 'Compartilhar'}
-      </DialogTrigger>
+    <Dialog {...props}>
+      {children}
       <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle className="pr-8">Compartilhar “{nome}”</DialogTitle>
@@ -38,5 +29,17 @@ export function CompartilharDialog({ alvo, nome, compacto }: Props) {
         <PainelCompartilhamento alvo={alvo} />
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** Botão "Compartilhar" com a janela de pessoas. Mostre só ao dono (o servidor confere de novo). */
+export function CompartilharDialog({ alvo, nome }: Props) {
+  return (
+    <JanelaCompartilhamento alvo={alvo} nome={nome}>
+      <DialogTrigger render={<Button variant="outline" size="sm" />}>
+        <Share2Icon />
+        Compartilhar
+      </DialogTrigger>
+    </JanelaCompartilhamento>
   );
 }

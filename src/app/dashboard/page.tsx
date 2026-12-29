@@ -45,6 +45,7 @@ export default async function Page() {
               <AreaCard
                 key={area.id}
                 id={area.id}
+                dono
                 nome={area.nome}
                 cor={area.cor}
                 totalEntidade={area._count.lista_entidade}

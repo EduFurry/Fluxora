@@ -12,7 +12,7 @@ Cada área de trabalho define as próprias **entidades** (Clientes, Produtos, Ve
 
 - **Login** com sessão no banco, cookie HttpOnly e token assinado. Tentativas erradas são limitadas por conta e por IP. Não há cadastro público: a equipe de TI cria os usuários.
 - **Áreas de trabalho.** Funcionam como pastas do OneDrive empresarial: cada uma tem um dono e nasce particular.
-- **Configurações da área.** O dono muda o nome, a descrição e a cor da pasta.
+- **Configurações da área.** O dono muda o nome, a descrição e a cor da pasta. O menu de três pontinhos da pasta leva direto a elas e ao compartilhamento.
 - **Compartilhamento.** O dono compartilha com pessoas específicas:
   - a **área inteira**, para ver ou editar;
   - uma **entidade**, só para ver;
@@ -20,6 +20,7 @@ Cada área de trabalho define as próprias **entidades** (Clientes, Produtos, Ve
 - **Edição de entidades.** Os campos podem ser renomeados, adicionados ou ocultados.
 - **Construtor de formulários.** Os campos são arrastados para linhas de uma grade de 12 colunas, com larguras de 1/4, 1/3, 1/2, 2/3, 3/4 ou inteira, e podem ter rótulo próprio.
 - **Registros.** O formulário fica em cima e a tabela paginada embaixo. Clicar numa linha abre o registro para edição. A tabela usa os rótulos e a ordem do formulário.
+- **Ordem e colunas da tabela.** Clicar no nome de uma coluna ordena todos os registros carregados, não só a página. Colunas podem ser ocultadas. As escolhas valem enquanto a aba estiver aberta.
 - **Integridade dos dados:**
   - **Identidade do campo:** cada campo tem uma chave UUID imutável. Renomear não afeta os dados.
   - **Excluir um campo** apenas o oculta. Os valores são preservados.
@@ -94,7 +95,7 @@ Pré-requisitos: Node.js, Docker e um certificado HTTPS local. O script `dev` us
 | Comando | O que faz |
 |---|---|
 | `npm run dev` | Servidor de desenvolvimento (HTTPS, porta 5500) |
-| `npm run build` | Gera o cliente do Prisma e compila para produção |
+| `npm run build` | Gera o cliente do Prisma e compila para produção, com webpack |
 | `npm run start` | Servidor de produção |
 | `npm run format` | Formata o código com Prettier |
 | `npm run usuario` | Cadastro de usuários pela TI (veja abaixo) |
@@ -130,7 +131,7 @@ Vale para os planos web e cloud. O hPanel instala, compila e publica o app sozin
 
 ### 2. Aplicação
 
-1. Crie um site do tipo **Node.js** importando este repositório, com **Node.js 24**. O hPanel detecta o Next.js, o build (`npm run build`) e a saída (`.next`).
+1. Crie um site do tipo **Node.js** importando este repositório, com **Node.js 24**. O hPanel detecta o Next.js, o build (`npm run build`) e a saída (`.next`). O build usa webpack porque a Hostinger recusa conexões locais (`ECONNREFUSED 127.0.0.1`), e o Turbopack precisa delas para processar o CSS.
 2. Preencha as variáveis, que vêm do `.env.example`:
 
    | Variável | Valor |
@@ -164,6 +165,7 @@ Cole o resultado na aba **SQL** do phpMyAdmin. As outras operações funcionam d
 
 ### 5. Conferir
 
+- O log do build mostra o commit enviado e `Next.js … (webpack)`. Se mostrar `(Turbopack)`, a versão publicada é antiga.
 - `https://<domínio>/.env` e `https://<domínio>/package.json` não abrem.
 - Depois de entrar, `SELECT ip FROM sessao ORDER BY criado_em DESC LIMIT 1` mostra o **seu** IP. Se vier nulo ou de outra pessoa, o limite por IP não está funcionando (o limite por conta continua).
 - Se o login responder "Não foi possível entrar agora", confira as variáveis `DB_*`. O motivo fica nos *Runtime Logs*.
@@ -171,7 +173,7 @@ Cole o resultado na aba **SQL** do phpMyAdmin. As outras operações funcionam d
 
 ### Atualizações
 
-Um `git push` na branch conectada publica a versão nova. Se o `schema.prisma` mudou, aplique antes a diferença no banco (com o acesso do usuário em *Full access* durante a mudança):
+Um `git push` na branch conectada, no repositório ligado à Hostinger, publica a versão nova. Se o `schema.prisma` mudou, aplique antes a diferença no banco (com o acesso do usuário em *Full access* durante a mudança):
 
 ```bash
 git show <commit publicado>:prisma/schema.prisma > anterior.prisma

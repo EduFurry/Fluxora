@@ -279,7 +279,7 @@ export function TelaRegistros({
   }
 
   return (
-    <div className="grid gap-6">
+    <div className="grid grid-cols-1 gap-6">
       {mostrarFormulario && (
         <form
           ref={formularioRef}
@@ -388,7 +388,7 @@ export function TelaRegistros({
         </form>
       )}
 
-      <div className="grid gap-3">
+      <div className="grid min-w-0 grid-cols-1 gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-semibold">Registros</h2>
           <div className="flex flex-wrap items-center gap-2">
