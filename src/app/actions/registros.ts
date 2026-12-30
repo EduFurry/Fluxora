@@ -59,8 +59,14 @@ type Gravacao = {
 };
 
 /** Atualiza os índices do registro, na mesma transação. Valor repetido em campo único desfaz a gravação. */
-async function gravarIndice(tx: Prisma.TransactionClient, registroId: bigint, dados: Record<string, unknown>, { lista_campo, rotuloPorChave }: Gravacao) {
-  const lista_repetido = await indexarRegistro(tx, registroId, lista_campo, dados);
+async function gravarIndice(
+  tx: Prisma.TransactionClient,
+  registroId: bigint,
+  dados: Record<string, unknown>,
+  { lista_campo, rotuloPorChave }: Gravacao,
+  novo = false
+) {
+  const lista_repetido = await indexarRegistro(tx, registroId, lista_campo, dados, novo);
 
   if (!lista_repetido.length) return;
 
@@ -199,7 +205,7 @@ export async function criarRegistro(entrada: unknown): Promise<ResultadoRegistro
         select: { id: true },
       });
 
-      await gravarIndice(tx, id, dados, gravacao);
+      await gravarIndice(tx, id, dados, gravacao, true);
     });
   } catch (erro) {
     if (violouChaveEstrangeira(erro)) return { erro: DESTINO_SUMIU };
@@ -247,10 +253,10 @@ export async function editarRegistro(entrada: unknown): Promise<ResultadoRegistr
         where: { id: registroId },
         select: { criado_em: true, atualizado_em: true, lista_relacionamento: { select: { Campo_entidade_id: true, Registro_destino_id: true } } },
       });
-      const lista_vinculo = salvo.lista_relacionamento;
+      const destinoPorCampo = new Map(salvo.lista_relacionamento.map((vinculo) => [vinculo.Campo_entidade_id, vinculo.Registro_destino_id]));
       const gravacao = await validarGravacao(tx, registro.Entidade_id, resultado.data.Formulario_id, resultado.data.valorPorChave, {
         dados,
-        destinoPorCampo: new Map(lista_vinculo.map((vinculo) => [vinculo.Campo_entidade_id, vinculo.Registro_destino_id])),
+        destinoPorCampo,
         lista_dia: [hoje(salvo.criado_em), hoje(salvo.atualizado_em)],
       });
 
@@ -262,14 +268,17 @@ export async function editarRegistro(entrada: unknown): Promise<ResultadoRegistr
 
       await tx.registro.update({ where: { id: registroId }, data: { dados: JSON.stringify(dados), Usuario_atualizador_id: usuario.id } });
       await gravarIndice(tx, registroId, dados, gravacao);
-      await tx.registro_relacionamento.deleteMany({
-        where: { Registro_origem_id: registroId, Campo_entidade_id: { in: lista_relacionamento.map(({ campoId }) => campoId) } },
-      });
-      await tx.registro_relacionamento.createMany({
-        data: lista_relacionamento.flatMap(({ campoId, destinoId }) =>
-          destinoId ? [{ Campo_entidade_id: campoId, Registro_origem_id: registroId, Registro_destino_id: destinoId }] : []
-        ),
-      });
+
+      // Só os vínculos que mudaram: apagar o que não existe travaria gravações vizinhas (deadlock).
+      const lista_mudanca = lista_relacionamento.filter(({ campoId, destinoId }) => (destinoPorCampo.get(campoId) ?? null) !== destinoId);
+      const lista_id_antigo = lista_mudanca.flatMap(({ campoId }) => (destinoPorCampo.has(campoId) ? [campoId] : []));
+      const lista_novo = lista_mudanca.flatMap(({ campoId, destinoId }) =>
+        destinoId ? [{ Campo_entidade_id: campoId, Registro_origem_id: registroId, Registro_destino_id: destinoId }] : []
+      );
+
+      if (lista_id_antigo.length)
+        await tx.registro_relacionamento.deleteMany({ where: { Registro_origem_id: registroId, Campo_entidade_id: { in: lista_id_antigo } } });
+      if (lista_novo.length) await tx.registro_relacionamento.createMany({ data: lista_novo });
     });
   } catch (erro) {
     if (violouChaveEstrangeira(erro)) return { erro: DESTINO_SUMIU };

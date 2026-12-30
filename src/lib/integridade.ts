@@ -26,14 +26,14 @@ export const MENSAGEM_CONFLITO = 'Outra pessoa alterou estes dados ao mesmo temp
 /**
  * Conflito de concorrência no MariaDB: a transação foi abortada e pode ser repetida.
  * 1020 = a linha mudou depois do início da transação (snapshot isolation, padrão desde o 11.8);
- * 1213 = deadlock; 1205 = tempo de espera por trava esgotado.
+ * P2034 (ou 1213) = deadlock, que o Prisma informa com código próprio; 1205 = tempo de espera por trava esgotado.
  */
 export function conflitoConcorrencia(erro: unknown) {
   if (typeof erro !== 'object' || erro === null) return false;
 
-  const { message, meta } = erro as { message?: unknown; meta?: { code?: unknown } };
+  const { code, message, meta } = erro as { code?: unknown; message?: unknown; meta?: { code?: unknown } };
 
-  return ['1020', '1213', '1205'].includes(String(meta?.code)) || /Code: `(1020|1213|1205)`/.test(String(message));
+  return code === 'P2034' || ['1020', '1213', '1205'].includes(String(meta?.code)) || /Code: `(1020|1213|1205)`/.test(String(message));
 }
 
 /**

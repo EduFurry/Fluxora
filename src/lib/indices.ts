@@ -59,12 +59,16 @@ function listarLinhaIndice(registroId: bigint, lista_campo: CampoIndexavel[], da
  * @returns Os campos únicos cujo valor já está em outro registro. Se houver algum, nada é
  * indexado e a transação deve ser desfeita. Se dois registros iguais forem salvos ao mesmo
  * tempo, a chave única do banco recusa o segundo (`violouUnicidade`).
+ *
+ * @param novo Registro recém-criado: não há índice anterior a apagar. Procurar um travaria o fim
+ * da tabela, e dois cadastros ao mesmo tempo ficariam esperando um pelo outro (deadlock).
  */
 export async function indexarRegistro<C extends CampoIndexavel>(
   tx: Prisma.TransactionClient,
   registroId: bigint,
   lista_campo: C[],
-  dados: Record<string, unknown>
+  dados: Record<string, unknown>,
+  novo = false
 ): Promise<C[]> {
   if (!lista_campo.some(temIndice)) return [];
 
@@ -83,7 +87,7 @@ export async function indexarRegistro<C extends CampoIndexavel>(
     return lista_campo.filter((campo) => lista_id.has(campo.id));
   }
 
-  await tx.registro_indice.deleteMany({ where: { Registro_id: registroId } });
+  if (!novo) await tx.registro_indice.deleteMany({ where: { Registro_id: registroId } });
   if (lista_linha.length) await tx.registro_indice.createMany({ data: lista_linha });
 
   return [];
