@@ -106,10 +106,9 @@ async function* csv({ divisor, lista_coluna, lista_campo, lista_id }: Opcao) {
     switch (tipo) {
       case 'data':
       case 'data_hora':
-      case 'booleano':
         return celula(formatarValor(tipo, valor, formato));
       default:
-        return texto(String(valor));
+        return texto(formatarValor(tipo, valor, formato));
     }
   }
 
@@ -157,7 +156,10 @@ async function* json({ lista_coluna, lista_campo, lista_id }: Opcao) {
       const lista_valor = [
         registro.id.toString(),
         ...lista_coluna.map((coluna) => {
-          if (coluna.tipo !== 'relacionamento') return registro.valorPorChave[coluna.chave] ?? null;
+          const valor = registro.valorPorChave[coluna.chave] ?? null;
+
+          if (coluna.tipo === 'opcao') return valor && formatarValor('opcao', valor, coluna.formato);
+          if (coluna.tipo !== 'relacionamento') return valor;
 
           const relacionado = registro.relacionamentoPorChave[coluna.chave];
 
@@ -238,13 +240,12 @@ function excel({ nomeEntidade, lista_coluna, lista_campo, lista_id, lista_regra 
 
             if (vazio(valor)) return null;
             if (ehData(coluna.tipo)) return dataPlanilha(String(valor));
-            if (coluna.tipo === 'booleano') return valor === true ? 'Sim' : 'Não';
 
             // No Excel, 15% é o número 0,15 (toPrecision tira o resíduo da divisão).
             if (coluna.tipo === 'percentual' && typeof valor === 'number') return Number((valor / 100).toPrecision(15));
 
             // Texto fica como texto: a planilha nunca o interpreta como fórmula.
-            return ehNumerico(coluna.tipo) && typeof valor === 'number' ? valor : String(valor);
+            return ehNumerico(coluna.tipo) && typeof valor === 'number' ? valor : formatarValor(coluna.tipo, valor, coluna.formato);
           }),
           horaLocalComoUtc(registro.criado_em),
           horaLocalComoUtc(registro.atualizado_em),

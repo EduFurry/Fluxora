@@ -1,6 +1,6 @@
-import { formatarDataHoraLocal, hoje, resolverData } from '@/lib/datas';
+import { formatarDataCurta, formatarDataHoraLocal, hoje, resolverData } from '@/lib/datas';
 import { dataHoraValida, dataValida, formatarValor, lerNumero, numeroParaTela } from '@/lib/formatos';
-import { ehData, ehNumerico, type FormatoCampo, type TipoCampo } from '@/lib/schemas/entidades';
+import { ehData, ehNumerico, ehOpcao, type FormatoCampo, type TipoCampo } from '@/lib/schemas/entidades';
 import { comparavel } from '@/lib/texto';
 import { z } from 'zod';
 
@@ -27,8 +27,6 @@ export const LISTA_OPERADOR_REGRA = [
   'comeca_com',
   'tamanho_minimo',
   'tamanho_maximo',
-  'sim',
-  'nao',
 ] as const;
 
 export type OperadorRegra = (typeof LISTA_OPERADOR_REGRA)[number];
@@ -43,7 +41,7 @@ export const OPERADOR_REGRA_POR_TIPO: Record<TipoCampo, OperadorRegra[]> = {
   data_hora: LISTA_COMPARACAO,
   texto: ['contem', 'nao_contem', 'comeca_com', 'igual', 'diferente', 'tamanho_minimo', 'tamanho_maximo'],
   texto_longo: ['contem', 'nao_contem', 'tamanho_minimo', 'tamanho_maximo'],
-  booleano: ['sim', 'nao'],
+  opcao: ['igual', 'diferente'],
   // Regras de objeto são sobre os atributos dele, cada um com o seu tipo.
   relacionamento: [],
 };
@@ -61,8 +59,6 @@ const ROTULO: Record<OperadorRegra, string> = {
   comeca_com: 'deve começar com',
   tamanho_minimo: 'deve ter no mínimo',
   tamanho_maximo: 'deve ter no máximo',
-  sim: 'deve ser Sim',
-  nao: 'deve ser Não',
 };
 
 const ROTULO_DATA: Partial<Record<OperadorRegra, string>> = {
@@ -76,8 +72,8 @@ export const rotuloOperador = (operador: OperadorRegra, tipo: TipoCampo) => (ehD
 
 export const ehTamanho = (operador: OperadorRegra) => operador === 'tamanho_minimo' || operador === 'tamanho_maximo';
 
-/** Quantos valores a regra pede: 0, 1 ou 2 ("entre"). */
-export const totalValorRegra = (operador: OperadorRegra) => (operador === 'entre' ? 2 : operador === 'sim' || operador === 'nao' ? 0 : 1);
+/** Quantos valores a regra pede: 1, ou 2 no "entre". */
+export const totalValorRegra = (operador: OperadorRegra) => (operador === 'entre' ? 2 : 1);
 
 export const MAXIMO_REGRA_CAMPO = 20;
 
@@ -94,7 +90,7 @@ export const regraValorSchema = z.object({
 export type RegraValor = z.infer<typeof regraValorSchema>;
 
 export const configFormularioSchema = z.object({
-  /** Texto normalizado: número com ponto, data, `hoje+N`, `agora`, `true`. `null` = sem padrão. */
+  /** Texto normalizado: número com ponto, data, `hoje+N`, `agora`, chave da opção. `null` = sem padrão. */
   padrao: z.string().trim().max(500, 'Valor padrão muito longo (máx. 500 caracteres).').nullish(),
   regras: z.array(regraValorSchema).max(MAXIMO_REGRA_CAMPO, `Máximo de ${MAXIMO_REGRA_CAMPO} regras por campo.`).default([]),
 });
@@ -120,15 +116,16 @@ function alvoRegra(regra: RegraValor, campo: Pick<DefinicaoCampo, 'tipo' | 'form
   return alvo && OPERADOR_REGRA_POR_TIPO[alvo.tipo].includes(regra.operador) ? alvo : null;
 }
 
-function normalizarValor(bruto: string, operador: OperadorRegra, tipo: TipoCampo): string | null {
+function normalizarValor(bruto: string, operador: OperadorRegra, { tipo, formato }: Pick<DefinicaoCampo, 'tipo' | 'formato'>): string | null {
   if (ehTamanho(operador)) return /^\d{1,5}$/.test(bruto) ? String(Number(bruto)) : null;
   if (ehNumerico(tipo)) return lerNumero(bruto, tipo)?.toString() ?? null;
   if (ehData(tipo)) return ehDataRegra(bruto) ? bruto : null;
+  if (tipo === 'opcao') return ehOpcao(formato, bruto) ? bruto : null;
 
   return bruto;
 }
 
-function normalizarPadrao(bruto: string, tipo: TipoCampo): string | null {
+function normalizarPadrao(bruto: string, { tipo, formato }: Pick<DefinicaoCampo, 'tipo' | 'formato'>): string | null {
   if (ehNumerico(tipo)) return lerNumero(bruto, tipo)?.toString() ?? null;
 
   switch (tipo) {
@@ -136,8 +133,8 @@ function normalizarPadrao(bruto: string, tipo: TipoCampo): string | null {
       return ehDataRegra(bruto) ? bruto : null;
     case 'data_hora':
       return bruto === 'agora' || dataHoraValida(bruto) ? bruto : null;
-    case 'booleano':
-      return bruto === 'true' ? bruto : null;
+    case 'opcao':
+      return ehOpcao(formato, bruto) ? bruto : null;
     case 'texto':
       return bruto.length <= 255 ? bruto : null;
     case 'texto_longo':
@@ -161,7 +158,7 @@ export function normalizarConfig(campo: DefinicaoCampo, entrada: z.infer<typeof 
     if (!alvo) return { erro: `Uma das regras de "${campo.nome}" não vale para este campo. Confira o atributo e a condição.` };
 
     const lista_bruto = [regra.valor, regra.valor2].slice(0, totalValorRegra(regra.operador)).map((valor) => valor?.trim() ?? '');
-    const lista_valor = lista_bruto.map((bruto) => (bruto ? normalizarValor(bruto, regra.operador, alvo.tipo) : null));
+    const lista_valor = lista_bruto.map((bruto) => (bruto ? normalizarValor(bruto, regra.operador, alvo) : null));
 
     if (lista_valor.includes(null)) return { erro: `Confira os valores da regra de "${campo.nome}": ${rotuloOperador(regra.operador, alvo.tipo)}...` };
 
@@ -177,12 +174,12 @@ export function normalizarConfig(campo: DefinicaoCampo, entrada: z.infer<typeof 
 
   if (!bruto) return { config: { padrao: null, lista_regra } };
 
-  const padrao = normalizarPadrao(bruto, campo.tipo);
+  const padrao = normalizarPadrao(bruto, campo);
 
   if (padrao === null) return { erro: `O valor padrão de "${campo.nome}" não é válido.` };
 
   const dia = hoje();
-  const valor = ehNumerico(campo.tipo) ? Number(padrao) : campo.tipo === 'booleano' ? true : ehData(campo.tipo) ? resolverData(padrao, dia) : padrao;
+  const valor = ehNumerico(campo.tipo) ? Number(padrao) : ehData(campo.tipo) ? resolverData(padrao, dia) : padrao;
   const problema = problemaValor({ ...campo, rotulo: campo.nome, lista_regra }, valor, [dia]);
 
   return problema ? { erro: `O valor padrão não cumpre a regra: ${problema}` } : { config: { padrao, lista_regra } };
@@ -190,13 +187,20 @@ export function normalizarConfig(campo: DefinicaoCampo, entrada: z.infer<typeof 
 
 /**
  * Lê a configuração guardada. Regras que deixaram de valer (atributo excluído na entidade do
- * objeto, por exemplo) são ignoradas, sem erro.
+ * objeto, opção removida da lista) são ignoradas, sem erro.
  */
 export function lerConfig(texto: string | null, campo: Pick<DefinicaoCampo, 'tipo' | 'formato' | 'lista_atributo'>): ConfigFormulario {
   try {
     const { padrao, regras: lista_regra } = configFormularioSchema.parse(JSON.parse(texto ?? '{}'));
 
-    return { padrao: padrao ?? null, lista_regra: lista_regra.filter((regra) => alvoRegra(regra, campo)) };
+    return {
+      padrao: campo.tipo === 'opcao' && !ehOpcao(campo.formato, padrao) ? null : (padrao ?? null),
+      lista_regra: lista_regra.filter((regra) => {
+        const alvo = alvoRegra(regra, campo);
+
+        return alvo && (alvo.tipo !== 'opcao' || ehOpcao(alvo.formato, regra.valor));
+      }),
+    };
   } catch {
     return { padrao: null, lista_regra: [] };
   }
@@ -215,8 +219,7 @@ export function regraParaTela(regra: RegraValor, campo: Pick<DefinicaoCampo, 'ti
 export const padraoParaTela = (tipo: TipoCampo, padrao: string | null) => (padrao && ehNumerico(tipo) ? numeroParaTela(padrao) : (padrao ?? ''));
 
 /** Valor padrão no formato do input. `momento` é o "agora" local (`AAAA-MM-DDTHH:MM`). */
-export function padraoParaEntrada(tipo: TipoCampo, padrao: string | null, momento: string): string | boolean {
-  if (tipo === 'booleano') return padrao === 'true';
+export function padraoParaEntrada(tipo: TipoCampo, padrao: string | null, momento: string): string {
   if (!padrao) return '';
   if (ehNumerico(tipo)) return numeroParaTela(padrao);
   if (tipo === 'data') return resolverData(padrao, momento.slice(0, 10));
@@ -225,10 +228,11 @@ export function padraoParaEntrada(tipo: TipoCampo, padrao: string | null, moment
 }
 
 /** Valor padrão em palavras, para a prévia do construtor. */
-export function descreverPadrao(tipo: TipoCampo, padrao: string) {
+export function descreverPadrao(tipo: TipoCampo, padrao: string, formato: FormatoCampo) {
   if (!padrao) return '';
   if (tipo === 'data') return descreverData(padrao);
   if (tipo === 'data_hora') return padrao === 'agora' ? 'agora' : formatarDataHoraLocal(padrao);
+  if (tipo === 'opcao') return formatarValor(tipo, padrao, formato);
 
   return padrao;
 }
@@ -236,7 +240,7 @@ export function descreverPadrao(tipo: TipoCampo, padrao: string) {
 function descreverData(valor: string) {
   const dias = Number(/^hoje([+-]\d+)$/.exec(valor)?.[1] ?? 0);
 
-  if (!valor.startsWith('hoje')) return formatarValor('data', valor, { casas: null, moeda: 'BRL' });
+  if (!valor.startsWith('hoje')) return formatarDataCurta(valor);
   if (!dias) return 'hoje';
 
   return `${Math.abs(dias)} ${Math.abs(dias) === 1 ? 'dia' : 'dias'} ${dias > 0 ? 'depois de hoje' : 'antes de hoje'}`;
@@ -249,7 +253,7 @@ export function descreverRegra(regra: RegraValor, tipo: TipoCampo, formato: Form
     if (ehTamanho(regra.operador)) return `${valor} ${valor === '1' ? 'caractere' : 'caracteres'}`;
     if (ehNumerico(tipo)) return formatarValor(tipo, Number(valor), formato);
 
-    return ehData(tipo) ? descreverData(valor) : `"${valor}"`;
+    return ehData(tipo) ? descreverData(valor) : `"${formatarValor(tipo, valor, formato)}"`;
   };
   const lista_valor = [regra.valor, regra.valor2].slice(0, totalValorRegra(regra.operador)).map(descrever);
 
@@ -280,8 +284,7 @@ function comparar<T extends number | string>(operador: OperadorRegra, valor: T, 
 
 /** O valor (preenchido) cumpre a regra, com `dia` como a data de hoje? */
 function cumpreRegra(regra: RegraValor, tipo: TipoCampo, valor: unknown, dia: string): boolean {
-  if (regra.operador === 'sim') return valor === true;
-  if (regra.operador === 'nao') return valor !== true;
+  if (tipo === 'opcao') return (valor === regra.valor) === (regra.operador === 'igual');
   if (ehTamanho(regra.operador))
     return comparar(regra.operador === 'tamanho_minimo' ? 'maior_igual' : 'menor_igual', String(valor).length, Number(regra.valor), 0);
   if (ehNumerico(tipo)) return typeof valor === 'number' && comparar(regra.operador, valor, Number(regra.valor), Number(regra.valor2));
@@ -323,8 +326,8 @@ export function problemaValor(campo: CampoComRegra, valor: unknown, lista_dia: s
       if (!atributo) continue;
 
       const atual = objeto[atributo.chave];
-      // Sim/Não sem valor é "Não" (atributo criado depois do registro).
-      const vazio = estaVazio(atual) && atributo.tipo !== 'booleano';
+      // Sem opção escolhida também é diferente de qualquer opção.
+      const vazio = estaVazio(atual) && !(atributo.tipo === 'opcao' && regra.operador === 'diferente');
 
       if (vazio || !lista_dia.some((dia) => cumpreRegra(regra, atributo.tipo, atual, dia))) {
         const valorAtual = vazio ? 'está vazio' : `atual: ${formatarValor(atributo.tipo, atual, atributo.formato)}`;
@@ -336,7 +339,7 @@ export function problemaValor(campo: CampoComRegra, valor: unknown, lista_dia: s
     return null;
   }
 
-  if (estaVazio(valor) && campo.tipo !== 'booleano') return null;
+  if (estaVazio(valor)) return null;
 
   const quebrada = campo.lista_regra.find((regra) => !lista_dia.some((dia) => cumpreRegra(regra, campo.tipo, valor, dia)));
 

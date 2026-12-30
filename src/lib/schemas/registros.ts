@@ -1,23 +1,21 @@
 import { hoje } from '@/lib/datas';
 import { dataHoraValida, dataValida, lerNumero, numeroParaTela } from '@/lib/formatos';
-import { ehNumerico, type TipoCampo } from '@/lib/schemas/entidades';
+import { ehNumerico, ehOpcao, type TipoCampo } from '@/lib/schemas/entidades';
 import { type CampoComRegra, estaVazio, problemaValor } from '@/lib/schemas/regras';
 import { z } from 'zod';
 
 /** Regra de preenchimento de um campo, já combinando a entidade e o formulário. */
 export type RegraCampo = CampoComRegra & { chave: string; obrigatorio: boolean };
 
-/** Valor como está no formulário: texto em quase tudo; sim/não é booleano. */
-export type ValorEntrada = string | boolean;
-
-export type EntradaPorChave = Record<string, ValorEntrada>;
+/** Valores como estão no formulário, sempre em texto. */
+export type EntradaPorChave = Record<string, string>;
 
 /**
  * Valor validado e normalizado. Número, moeda e percentual viram `number` (15% = 15);
- * data fica `AAAA-MM-DD`; data e hora, `AAAA-MM-DDTHH:MM` (hora local);
- * relacionamento é o ID do registro de destino (texto); vazio vira `null`.
+ * data fica `AAAA-MM-DD`; data e hora, `AAAA-MM-DDTHH:MM` (hora local); lista de opções é a
+ * chave da opção; relacionamento é o ID do registro de destino (texto); vazio vira `null`.
  */
-export type ValorRegistro = string | number | boolean | null;
+export type ValorRegistro = string | number | null;
 
 const LIMITE_TEXTO: Partial<Record<TipoCampo, number>> = { texto: 255, texto_longo: 10_000 };
 
@@ -35,7 +33,7 @@ export const listarDiaEdicao =
     original && (entrada[chave] || '') === (original[chave] || '') ? [hoje(), ...lista_dia_salvo] : [hoje()];
 
 /** Problema do valor em relação ao tipo do campo (não às regras), ou `null`. */
-function erroTipo(rotulo: string, tipo: TipoCampo, valor: string | number | null): string | null {
+function erroTipo({ rotulo, tipo, formato }: RegraCampo, valor: string | number | null): string | null {
   if (ehNumerico(tipo)) return valor === null ? `"${rotulo}" precisa ser um número.` : null;
 
   const texto = String(valor);
@@ -45,6 +43,8 @@ function erroTipo(rotulo: string, tipo: TipoCampo, valor: string | number | null
       return dataValida(texto) ? null : `"${rotulo}" precisa ser uma data válida.`;
     case 'data_hora':
       return dataHoraValida(texto) ? null : `"${rotulo}" precisa ser uma data e hora válidas.`;
+    case 'opcao':
+      return ehOpcao(formato, texto) ? null : `Escolha uma das opções de "${rotulo}".`;
     case 'relacionamento':
       return /^[1-9]\d{0,18}$/.test(texto) ? null : `Escolha um registro válido em "${rotulo}".`;
     default: {
@@ -57,17 +57,6 @@ function erroTipo(rotulo: string, tipo: TipoCampo, valor: string | number | null
 
 function schemaCampo(campo: RegraCampo, lista_dia: string[]) {
   const { rotulo, tipo, obrigatorio } = campo;
-
-  // Sim/não sempre tem valor: desmarcado é "não".
-  if (tipo === 'booleano')
-    return z
-      .boolean(`Valor inválido em "${rotulo}".`)
-      .default(false)
-      .superRefine((valor, ctx) => {
-        const problema = problemaValor(campo, valor, lista_dia);
-
-        if (problema) ctx.addIssue({ code: 'custom', message: problema });
-      });
 
   return z
     .string(`Valor inválido em "${rotulo}".`)
@@ -82,7 +71,7 @@ function schemaCampo(campo: RegraCampo, lista_dia: string[]) {
       }
 
       const valor = ehNumerico(tipo) ? lerNumero(texto, tipo) : texto;
-      const invalido = erroTipo(rotulo, tipo, valor);
+      const invalido = erroTipo(campo, valor);
 
       if (invalido) {
         erro(invalido);
@@ -122,8 +111,7 @@ export function pendenciaRegistro(
   for (const campo of lista_campo) {
     const objeto = objetoPorChave[campo.chave];
     const valor = campo.tipo === 'relacionamento' ? (objeto ? 'escolhido' : null) : valorPorChave[campo.chave];
-    const problema =
-      campo.obrigatorio && campo.tipo !== 'booleano' && estaVazio(valor) ? `Preencha "${campo.rotulo}".` : problemaValor(campo, valor, lista_dia, objeto);
+    const problema = campo.obrigatorio && estaVazio(valor) ? `Preencha "${campo.rotulo}".` : problemaValor(campo, valor, lista_dia, objeto);
 
     if (problema) pendenciaPorChave[campo.chave] = problema;
   }
@@ -145,8 +133,7 @@ export function erroPorCampo(erro: z.ZodError): Record<string, string> {
 }
 
 /** Converte o valor guardado em `registro.dados` no valor que o input do formulário usa. */
-export function valorParaEntrada(tipo: TipoCampo, valor: unknown): ValorEntrada {
-  if (tipo === 'booleano') return valor === true;
+export function valorParaEntrada(valor: unknown): string {
   if (valor === null || valor === undefined) return '';
   if (typeof valor === 'number') return numeroParaTela(valor);
 

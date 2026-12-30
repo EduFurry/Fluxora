@@ -10,7 +10,9 @@ import { caminhoCampo } from '@/lib/integridade';
 import { prisma } from '@/lib/prisma';
 import { chaveExibicao, layoutPreenchimento, lerDados, listarCampo, rotuloRegistro } from '@/lib/registros';
 import { parseId } from '@/lib/schemas/comum';
+import { listarOpcao } from '@/lib/schemas/entidades';
 import { problemaValor } from '@/lib/schemas/regras';
+import { comparavel } from '@/lib/texto';
 import { z } from 'zod';
 
 export type LinhaPesquisa = {
@@ -84,12 +86,24 @@ export async function pesquisarRegistro(entrada: unknown): Promise<ResultadoPesq
   if (termo) {
     const lista_busca: Prisma.Sql[] = [];
     const numero = /^#?(\d{1,18})$/.exec(termo);
+    const lista_campo_texto = lista_campo_destino.filter((item) => item.tipo !== 'opcao');
 
     // Todos os valores visíveis numa lista JSON, comparada sem diferenciar maiúsculas nem acentos.
-    if (lista_campo_destino.length)
+    if (lista_campo_texto.length)
       lista_busca.push(
-        Prisma.sql`JSON_EXTRACT(r.dados, ${Prisma.join(lista_campo_destino.map((item) => caminhoCampo(item.chave)))}) COLLATE utf8mb4_uca1400_ai_ci LIKE ${`%${escaparLike(termo)}%`}`
+        Prisma.sql`JSON_EXTRACT(r.dados, ${Prisma.join(lista_campo_texto.map((item) => caminhoCampo(item.chave)))}) COLLATE utf8mb4_uca1400_ai_ci LIKE ${`%${escaparLike(termo)}%`}`
       );
+
+    // Nas listas de opções o registro guarda a chave: o termo é procurado no texto das opções.
+    for (const { chave: chaveOpcao, tipo, formato } of lista_campo_destino) {
+      if (tipo !== 'opcao') continue;
+
+      const lista_achada = listarOpcao(formato).filter((opcao) => comparavel(opcao.rotulo).includes(comparavel(termo)));
+
+      if (lista_achada.length)
+        lista_busca.push(Prisma.sql`JSON_VALUE(r.dados, ${caminhoCampo(chaveOpcao)}) IN (${Prisma.join(lista_achada.map((opcao) => opcao.valor))})`);
+    }
+
     if (numero) lista_busca.push(Prisma.sql`r.id = ${BigInt(numero[1])}`);
 
     lista_condicao.push(lista_busca.length ? Prisma.sql`(${Prisma.join(lista_busca, ' OR ')})` : Prisma.sql`FALSE`);

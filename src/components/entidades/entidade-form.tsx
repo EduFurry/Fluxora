@@ -1,6 +1,7 @@
 'use client';
 
 import { criarEntidade, editarEntidade } from '@/app/actions/entidades';
+import { EditorOpcao, novaOpcao, type OpcaoEditada } from '@/components/entidades/editor-opcao';
 import { Escolha } from '@/components/registros/escolha';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -14,6 +15,7 @@ import {
   FORMATO_PADRAO,
   LISTA_TIPO_CAMPO,
   LISTA_TIPO_NUMERICO,
+  listarOpcao,
   MAXIMO_CASA_DECIMAL,
   ROTULO_TIPO_CAMPO,
   type FormatoCampo,
@@ -50,6 +52,8 @@ type Campo = {
   unico: boolean;
   indexado: boolean;
   formato: FormatoCampo;
+  /** Opções em edição, nas listas de opções. */
+  lista_opcao: OpcaoEditada[];
   Entidade_destino_id: string | null;
   /** Registros com valor (ou vínculos) neste campo, nos campos já salvos. */
   totalValor: number;
@@ -69,6 +73,7 @@ const novoCampo = (): Campo => ({
   unico: false,
   indexado: false,
   formato: FORMATO_PADRAO,
+  lista_opcao: [],
   Entidade_destino_id: null,
   totalValor: 0,
   excluir: false,
@@ -83,7 +88,13 @@ export function EntidadeForm({ areaId, lista_destino, entidade }: Props) {
   const [nome, setNome] = useState(entidade?.nome ?? '');
   const [descricao, setDescricao] = useState(entidade?.descricao ?? '');
   const [lista_campo, setListaCampo] = useState<Campo[]>(
-    () => entidade?.lista_campo.map((campo) => ({ ...campo, uid: campo.id, excluir: false })) ?? [novoCampo()]
+    () =>
+      entidade?.lista_campo.map((campo) => ({
+        ...campo,
+        uid: campo.id,
+        excluir: false,
+        lista_opcao: listarOpcao(campo.formato).map(({ valor, rotulo }) => ({ uid: valor, chave: valor, rotulo })),
+      })) ?? [novoCampo()]
   );
   const [salvando, startTransition] = useTransition();
 
@@ -104,7 +115,7 @@ export function EntidadeForm({ areaId, lista_destino, entidade }: Props) {
   function salvar(evento: React.FormEvent<HTMLFormElement>) {
     evento.preventDefault();
 
-    const definicao = ({ id, nome, tipo, obrigatorio, unico, indexado, formato, Entidade_destino_id }: Campo) => ({
+    const definicao = ({ id, nome, tipo, obrigatorio, unico, indexado, formato, lista_opcao, Entidade_destino_id }: Campo) => ({
       id,
       nome,
       tipo,
@@ -112,6 +123,8 @@ export function EntidadeForm({ areaId, lista_destino, entidade }: Props) {
       unico,
       indexado,
       formato,
+      // Linhas deixadas em branco não viram opções. As salvas vão mesmo vazias: apagar o texto não é remover.
+      lista_opcao: tipo === 'opcao' ? lista_opcao.filter((opcao) => opcao.chave || opcao.rotulo.trim()).map(({ chave, rotulo }) => ({ chave, rotulo })) : [],
       Entidade_destino_id,
     });
 
@@ -227,6 +240,7 @@ export function EntidadeForm({ areaId, lista_destino, entidade }: Props) {
                       alterarCampo(campo.uid, {
                         tipo: tipo as TipoCampo,
                         Entidade_destino_id: tipo === tipoOriginal ? (original.get(campo.id!)?.Entidade_destino_id ?? null) : null,
+                        lista_opcao: tipo === 'opcao' && !campo.lista_opcao.length ? [novaOpcao(), novaOpcao()] : campo.lista_opcao,
                       })
                     }
                     disabled={salvando || (travado && !ehNumerico(campo.tipo))}>
@@ -318,6 +332,16 @@ export function EntidadeForm({ areaId, lista_destino, entidade }: Props) {
                   title={campo.id ? 'Excluir campo (os valores ficam guardados)' : 'Remover campo'}>
                   <Trash2Icon />
                 </Button>
+
+                {campo.tipo === 'opcao' && (
+                  <EditorOpcao
+                    lista_opcao={campo.lista_opcao}
+                    nomeCampo={campo.nome || `campo ${indice + 1}`}
+                    emUso={campo.totalValor > 0}
+                    desabilitado={salvando}
+                    aoAlterar={(lista_opcao) => alterarCampo(campo.uid, { lista_opcao })}
+                  />
+                )}
               </li>
             );
           })}

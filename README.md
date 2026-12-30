@@ -236,6 +236,14 @@ node prisma/migracoes/001-chaves-uuid.mjs            # simulação
 node prisma/migracoes/001-chaves-uuid.mjs --aplicar  # grava
 ```
 
+O script `003-sim-nao-para-opcao.mjs` troca os campos Sim/Não por listas de opções. Rode-o antes de publicar a versão que traz as listas, se houver algum campo desse tipo:
+
+```sql
+SELECT COUNT(*) FROM campo_entidade WHERE tipo = 'booleano';
+```
+
+Para usar outro banco, informe o arquivo de variáveis com `--env <arquivo>`.
+
 ## Licença
 
 [MIT](LICENSE)

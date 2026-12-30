@@ -201,13 +201,14 @@ export async function layoutPreenchimento(entidadeId: bigint, formularioId: bigi
 
 /**
  * Campo usado para identificar os registros de cada entidade nas listas de
- * relacionamento: o primeiro campo de texto; sem nenhum, o primeiro campo simples.
+ * relacionamento: o primeiro campo de texto; sem nenhum, o primeiro campo simples. Listas de
+ * opções ficam de fora: o texto se repete entre os registros e não identifica nenhum.
  */
 export async function chaveExibicao(lista_id_entidade: bigint[], db: Banco = prisma): Promise<Map<bigint, string>> {
   if (!lista_id_entidade.length) return new Map();
 
   const lista_campo = await db.campo_entidade.findMany({
-    where: { Entidade_id: { in: lista_id_entidade }, tipo: { not: 'relacionamento' }, excluido_em: null },
+    where: { Entidade_id: { in: lista_id_entidade }, tipo: { notIn: ['relacionamento', 'opcao'] }, excluido_em: null },
     orderBy: [{ ordem: 'asc' }, { id: 'asc' }],
     select: { Entidade_id: true, chave: true, tipo: true },
   });

@@ -88,6 +88,8 @@ export function resolverData(valor: string, dia: string) {
 
 /** Atalhos de período usados no filtro. `null` = todo o período. */
 export const LISTA_PERIODO: { id: string; rotulo: string; intervalo: (hoje: string) => { de: string; ate: string } | null }[] = [
+  { id: 'hoje', rotulo: 'Hoje', intervalo: (dia) => ({ de: dia, ate: dia }) },
+  { id: 'ontem', rotulo: 'Ontem', intervalo: (dia) => ({ de: somarDia(dia, -1), ate: somarDia(dia, -1) }) },
   { id: 'mes', rotulo: 'Este mês', intervalo: (dia) => mesDe(dia) },
   { id: 'mes-passado', rotulo: 'Mês passado', intervalo: (dia) => mesDe(dia, -1) },
   { id: '30-dias', rotulo: 'Últimos 30 dias', intervalo: (dia) => ({ de: somarDia(dia, -29), ate: dia }) },

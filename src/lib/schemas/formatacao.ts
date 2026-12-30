@@ -1,5 +1,5 @@
 import { dataValida, lerNumero } from '@/lib/formatos';
-import { ehData, ehNumerico, type TipoCampo } from '@/lib/schemas/entidades';
+import { ehData, ehNumerico, ehOpcao, type FormatoCampo, type TipoCampo } from '@/lib/schemas/entidades';
 import { comparavel } from '@/lib/texto';
 import { z } from 'zod';
 
@@ -60,8 +60,6 @@ export const LISTA_OPERADOR_FORMATACAO = [
   'depois',
   'antes_de_hoje',
   'hoje',
-  'sim',
-  'nao',
   'vazio',
   'preenchido',
 ] as const;
@@ -83,8 +81,6 @@ export const ROTULO_OPERADOR_FORMATACAO: Record<OperadorFormatacao, string> = {
   depois: 'depois de',
   antes_de_hoje: 'antes de hoje (vencido)',
   hoje: 'é hoje',
-  sim: 'é Sim',
-  nao: 'é Não',
   vazio: 'está vazio',
   preenchido: 'está preenchido',
 };
@@ -97,12 +93,12 @@ export const OPERADOR_FORMATACAO_POR_TIPO: Record<TipoCampo, OperadorFormatacao[
   data_hora: ['antes', 'depois', 'igual', 'entre', 'antes_de_hoje', 'hoje', 'vazio', 'preenchido'],
   texto: ['contem', 'nao_contem', 'igual', 'comeca_com', 'vazio', 'preenchido'],
   texto_longo: ['contem', 'nao_contem', 'vazio', 'preenchido'],
-  booleano: ['sim', 'nao'],
+  opcao: ['igual', 'diferente', 'vazio', 'preenchido'],
   // Nos relacionamentos a regra olha o nome exibido do registro escolhido.
   relacionamento: ['contem', 'nao_contem', 'igual', 'comeca_com', 'vazio', 'preenchido'],
 };
 
-const LISTA_OPERADOR_SEM_VALOR: OperadorFormatacao[] = ['antes_de_hoje', 'hoje', 'sim', 'nao', 'vazio', 'preenchido'];
+const LISTA_OPERADOR_SEM_VALOR: OperadorFormatacao[] = ['antes_de_hoje', 'hoje', 'vazio', 'preenchido'];
 
 /** Quantos valores a condição pede: 0, 1 ou 2 ("entre"). */
 export const totalValorOperador = (operador: OperadorFormatacao) => (operador === 'entre' ? 2 : LISTA_OPERADOR_SEM_VALOR.includes(operador) ? 0 : 1);
@@ -126,7 +122,10 @@ export const listaRegraSchema = z.array(regraFormatacaoSchema).max(MAXIMO_REGRA,
  * Confere os valores da regra para o tipo da coluna e devolve a regra normalizada
  * (números com ponto, sem valores sobrando), ou a mensagem do problema.
  */
-export function normalizarRegra(regra: RegraFormatacao, tipo: TipoCampo, coluna: string): { regra: RegraFormatacao } | { erro: string } {
+export function normalizarRegra(
+  regra: RegraFormatacao,
+  { tipo, nome: coluna, formato }: { tipo: TipoCampo; nome: string; formato: FormatoCampo }
+): { regra: RegraFormatacao } | { erro: string } {
   if (!OPERADOR_FORMATACAO_POR_TIPO[tipo].includes(regra.operador)) return { erro: `A condição escolhida não vale para a coluna "${coluna}".` };
 
   const quantos = totalValorOperador(regra.operador);
@@ -144,7 +143,8 @@ export function normalizarRegra(regra: RegraFormatacao, tipo: TipoCampo, coluna:
     } else if (ehData(tipo)) {
       if (!dataValida(bruto)) return { erro: `Na coluna "${coluna}", "${bruto}" não é uma data válida.` };
       lista_normalizado.push(bruto);
-    } else lista_normalizado.push(bruto);
+    } else if (tipo === 'opcao' && !ehOpcao(formato, bruto)) return { erro: `Na coluna "${coluna}", a opção escolhida não existe mais.` };
+    else lista_normalizado.push(bruto);
   }
 
   return { regra: { ...regra, valor: lista_normalizado[0] ?? null, valor2: lista_normalizado[1] ?? null } };
@@ -152,15 +152,15 @@ export function normalizarRegra(regra: RegraFormatacao, tipo: TipoCampo, coluna:
 
 /**
  * A regra vale para este valor? `valor` é o conteúdo da célula (o nome exibido, nos
- * relacionamentos); `hojeTexto` é a data de hoje em `AAAA-MM-DD`.
+ * relacionamentos; a chave da opção, nas listas de opções); `hojeTexto` é a data de hoje em `AAAA-MM-DD`.
  */
 export function regraSatisfeita(regra: RegraFormatacao, tipo: TipoCampo, valor: unknown, hojeTexto: string): boolean {
   const vazio = valor === null || valor === undefined || valor === '';
 
   if (regra.operador === 'vazio') return vazio;
   if (regra.operador === 'preenchido') return !vazio;
-  if (regra.operador === 'sim') return valor === true;
-  if (regra.operador === 'nao') return valor === false;
+  // Quem nunca foi preenchido também é diferente de qualquer opção (como no filtro "não é nenhum de").
+  if (tipo === 'opcao') return regra.operador === 'diferente' ? valor !== regra.valor : valor === regra.valor;
   if (vazio) return false;
 
   if (ehNumerico(tipo)) {

@@ -15,17 +15,18 @@ import {
   type RegistroTabela,
 } from '@/components/registros/tipos';
 import { Button, buttonVariants } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
+import { usePreferencia } from '@/hooks/use-preferencia';
 import { agora } from '@/lib/datas';
-import { ehNumerico } from '@/lib/schemas/entidades';
+import type { EscopoFiltro, FiltroTela } from '@/lib/filtro-tela';
+import { ehNumerico, listarOpcao } from '@/lib/schemas/entidades';
 import { filtroPadrao, filtroPendencia, mesmoFiltro, PARAMETRO_FILTRO, type Filtro } from '@/lib/schemas/filtros';
 import type { RegraFormatacao } from '@/lib/schemas/formatacao';
 import { CLASSE_LARGURA } from '@/lib/schemas/formularios';
-import { erroPorCampo, listarDiaEdicao, montarSchemaRegistro, valorParaEntrada, type EntradaPorChave, type ValorEntrada } from '@/lib/schemas/registros';
+import { erroPorCampo, listarDiaEdicao, montarSchemaRegistro, valorParaEntrada, type EntradaPorChave } from '@/lib/schemas/registros';
 import { padraoParaEntrada } from '@/lib/schemas/regras';
 import { cn } from '@/lib/utils_shadcn';
 import {
@@ -43,7 +44,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { useMemo, useRef, useState, useTransition } from 'react';
+import { useEffect, useMemo, useRef, useState, useTransition } from 'react';
 import { toast } from 'sonner';
 
 type Props = {
@@ -69,6 +70,8 @@ type Props = {
   momento: string;
 };
 
+const ehTempo = (valor: unknown): valor is number => typeof valor === 'number' && valor >= 0 && valor < 60_000;
+
 /** Valores de um novo registro: os padrões do formulário; o resto, vazio. */
 function valorInicial(lista_coluna: ColunaTabela[], layout: LayoutPreenchimento | null, momento: string): EntradaPorChave {
   const padraoPorChave = new Map(layout?.lista_linha.flat().map((campo) => [campo.chave, campo.padrao]));
@@ -80,9 +83,7 @@ function valorRegistro(lista_coluna: ColunaTabela[], registro: RegistroTabela): 
   return Object.fromEntries(
     lista_coluna.map((coluna) => [
       coluna.chave,
-      coluna.tipo === 'relacionamento'
-        ? (registro.relacionamentoPorChave[coluna.chave]?.id ?? '')
-        : valorParaEntrada(coluna.tipo, registro.valorPorChave[coluna.chave]),
+      coluna.tipo === 'relacionamento' ? (registro.relacionamentoPorChave[coluna.chave]?.id ?? '') : valorParaEntrada(registro.valorPorChave[coluna.chave]),
     ])
   );
 }
@@ -127,14 +128,30 @@ export function TelaRegistros({
   const [rotuloPorChave, setRotuloPorChave] = useState<Record<string, string>>({});
   const [salvando, startTransition] = useTransition();
   const [consultando, startConsulta] = useTransition();
+  /** Onde o próximo filtro vai procurar, e o filtro aplicado só na tela, sobre os registros carregados. */
+  const [escopo, setEscopo] = useState<EscopoFiltro>('banco');
+  const [filtroTela, setFiltroTela] = useState<FiltroTela | null>(null);
+  /**
+   * Quanto a pessoa espera além do tempo do banco (rede e desenho da tela), medido na última busca
+   * deste navegador. Entra na estimativa das próximas; antes da primeira medição, vale um tempo típico.
+   */
+  const [espera, setEspera] = usePreferencia('fluxora:espera-busca', 300, ehTempo);
+  const inicioBusca = useRef<number | null>(null);
   const formularioRef = useRef<HTMLFormElement>(null);
   const router = useRouter();
   const caminho = usePathname();
   const parametro = useSearchParams();
 
+  useEffect(() => {
+    if (consultando || inicioBusca.current === null) return;
+
+    setEspera(Math.max(0, performance.now() - inicioBusca.current - lote.ms));
+    inicioBusca.current = null;
+  }, [consultando, lote.ms, setEspera]);
+
   /**
    * Muda a consulta pela URL (o servidor aplica os filtros no banco). Mudar os filtros volta
-   * ao primeiro lote e à trava de ~1 MB.
+   * ao primeiro lote e à trava de ~1 MB, e tira o filtro de tela: ele era sobre os registros antigos.
    */
   function consultar(mudanca: { filtro?: Filtro; lote?: number; tudo?: boolean }) {
     const parametroNovo = new URLSearchParams(parametro.toString());
@@ -144,6 +161,7 @@ export function TelaRegistros({
       definir(PARAMETRO_FILTRO, mesmoFiltro(mudanca.filtro, filtroPadrao()) ? null : JSON.stringify(mudanca.filtro));
       definir('lote', null);
       definir('tudo', null);
+      setFiltroTela(null);
     }
     if (mudanca.lote !== undefined) definir('lote', mudanca.lote > 1 ? String(mudanca.lote) : null);
     if (mudanca.tudo !== undefined) {
@@ -152,6 +170,9 @@ export function TelaRegistros({
     }
 
     const busca = parametroNovo.toString();
+
+    // Só as buscas por filtro: "Carregar todos" traz muito mais dados e distorceria a medida.
+    inicioBusca.current = mudanca.filtro && busca !== parametro.toString() ? performance.now() : null;
 
     startConsulta(() => router.push(busca ? `${caminho}?${busca}` : caminho, { scroll: false }));
   }
@@ -226,7 +247,7 @@ export function TelaRegistros({
     setErroPorChave({});
   }
 
-  function alterarValor(chave: string, valor: ValorEntrada) {
+  function alterarValor(chave: string, valor: string) {
     setValorPorChave((atual) => ({ ...atual, [chave]: valor }));
     if (erroPorChave[chave]) setErroPorChave(({ [chave]: _removido, ...restante }) => restante);
   }
@@ -349,7 +370,7 @@ export function TelaRegistros({
                     key={campo.campoId}
                     campo={campo}
                     formulario={layout.id}
-                    valor={valorPorChave[campo.chave] ?? (campo.tipo === 'booleano' ? false : '')}
+                    valor={valorPorChave[campo.chave] ?? ''}
                     erro={erroPorChave[campo.chave]}
                     rotulo={rotuloPorChave[campo.chave]}
                     desabilitado={salvando}
@@ -416,10 +437,18 @@ export function TelaRegistros({
 
         <FiltrosRegistros
           key={JSON.stringify(filtro)}
+          entidadeId={entidadeId}
           lista_coluna={lista_coluna}
           aplicado={filtro}
           rotuloPorId={rotuloPorId}
           aplicando={consultando}
+          lista_registro={lista_registro}
+          lote={lote}
+          espera={espera}
+          escopo={escopo}
+          aoMudarEscopo={setEscopo}
+          filtroTela={filtroTela}
+          aoFiltrarTela={setFiltroTela}
           aoAplicar={(novo) => consultar({ filtro: novo })}
         />
 
@@ -438,6 +467,7 @@ export function TelaRegistros({
             aoSelecionar={mostrarFormulario ? editar : undefined}
             carregando={consultando}
             filtro={filtro}
+            filtroTela={filtroTela}
             totalFiltrado={lote.total}
             podeExcluir={podeEditar}
             aoExcluirEmMassa={cancelarEdicao}
@@ -487,12 +517,12 @@ function CampoEntrada({
   campo: CampoPreenchimento;
   /** ID do formulário em preenchimento (`null` = layout padrão). */
   formulario: string | null;
-  valor: ValorEntrada;
+  valor: string;
   erro?: string;
   /** Nome do registro escolhido (campos de relacionamento). */
   rotulo?: string;
   desabilitado: boolean;
-  aoAlterar: (valor: ValorEntrada, rotulo?: string) => void;
+  aoAlterar: (valor: string, rotulo?: string) => void;
 }) {
   const [pesquisando, setPesquisando] = useState(false);
   const id = `campo-${campo.campoId}`;
@@ -512,7 +542,7 @@ function CampoEntrada({
           {...comum}
           tipo={campo.tipo}
           formato={campo.formato}
-          value={valor as string}
+          value={valor}
           onChange={(e) => aoAlterar(e.target.value)}
           placeholder={campo.placeholder}
         />
@@ -520,18 +550,40 @@ function CampoEntrada({
 
     switch (campo.tipo) {
       case 'texto_longo':
-        return <Textarea {...comum} value={valor as string} onChange={(e) => aoAlterar(e.target.value)} placeholder={campo.placeholder} className="min-h-20" />;
+        return <Textarea {...comum} value={valor} onChange={(e) => aoAlterar(e.target.value)} placeholder={campo.placeholder} className="min-h-20" />;
       case 'data':
-        return <Input {...comum} type="date" value={valor as string} onChange={(e) => aoAlterar(e.target.value)} />;
+        return <Input {...comum} type="date" value={valor} onChange={(e) => aoAlterar(e.target.value)} />;
       case 'data_hora':
-        return <Input {...comum} type="datetime-local" value={valor as string} onChange={(e) => aoAlterar(e.target.value)} />;
-      case 'booleano':
+        return <Input {...comum} type="datetime-local" value={valor} onChange={(e) => aoAlterar(e.target.value)} />;
+      case 'opcao': {
+        const lista_opcao = listarOpcao(campo.formato);
+
         return (
-          <label className="flex min-h-8 items-center gap-2 text-sm">
-            <Checkbox {...comum} checked={valor === true} onCheckedChange={(marcado) => aoAlterar(marcado)} />
-            <span className="min-w-0 wrap-break-word">{campo.placeholder || 'Sim'}</span>
-          </label>
+          <div className="flex min-w-0 gap-1">
+            <Select
+              items={lista_opcao.map((opcao) => ({ value: opcao.valor, label: opcao.rotulo }))}
+              value={valor || null}
+              onValueChange={(novo) => aoAlterar(novo ?? '')}
+              disabled={desabilitado}>
+              <SelectTrigger {...comum} className="min-w-0 flex-1">
+                <SelectValue placeholder={campo.placeholder || 'Selecione...'} />
+              </SelectTrigger>
+              <SelectContent>
+                {lista_opcao.map((opcao) => (
+                  <SelectItem key={opcao.valor} value={opcao.valor}>
+                    {opcao.rotulo}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {valor && !campo.obrigatorio && (
+              <Button type="button" variant="ghost" size="icon" onClick={() => aoAlterar('')} disabled={desabilitado} aria-label={`Limpar ${campo.rotulo}`}>
+                <XIcon />
+              </Button>
+            )}
+          </div>
         );
+      }
       case 'relacionamento':
         // Janela de pesquisa (paginada no banco) em vez de lista: funciona com qualquer quantidade de registros.
         return (
@@ -564,9 +616,7 @@ function CampoEntrada({
           </div>
         );
       default:
-        return (
-          <Input {...comum} type="text" value={valor as string} onChange={(e) => aoAlterar(e.target.value)} placeholder={campo.placeholder} maxLength={255} />
-        );
+        return <Input {...comum} type="text" value={valor} onChange={(e) => aoAlterar(e.target.value)} placeholder={campo.placeholder} maxLength={255} />;
     }
   }
 

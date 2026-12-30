@@ -42,7 +42,7 @@ export async function salvarFormatacao(entidadeIdTexto: unknown, entrada: unknow
 
         if (!campo) throw new ErroIntegridade('Uma das colunas não existe mais. Recarregue a página.');
 
-        const normalizada = normalizarRegra(bruta, campo.tipo, campo.nome);
+        const normalizada = normalizarRegra(bruta, campo);
 
         if ('erro' in normalizada) throw new ErroIntegridade(normalizada.erro);
 

@@ -43,6 +43,8 @@ export type ResultadoConsulta = {
   lote: number;
   totalLote: number;
   tudo: boolean;
+  /** Tempo que o banco levou, em milissegundos. */
+  ms: number;
 };
 
 const valorJson = (chave: string) => Prisma.sql`JSON_VALUE(r.dados, ${caminhoCampo(chave)})`;
@@ -79,11 +81,12 @@ function sqlCondicao(condicao: CondicaoFiltro, campo: CampoEntidade): Prisma.Sql
     case 'preenchido':
       return tipo === 'relacionamento' ? comVinculo(campo.id) : Prisma.sql`${valorJson(chave)} IS NOT NULL`;
     case 'algum_de':
-      return comVinculo(campo.id, (condicao.ids ?? []).map(BigInt));
-    case 'sim':
-      return Prisma.sql`JSON_EXTRACT(r.dados, ${caminhoCampo(chave)}) = 'true'`;
-    case 'nao':
-      return Prisma.sql`JSON_EXTRACT(r.dados, ${caminhoCampo(chave)}) = 'false'`;
+      return tipo === 'relacionamento'
+        ? comVinculo(campo.id, (condicao.ids ?? []).map(BigInt))
+        : Prisma.sql`${valorJson(chave)} IN (${Prisma.join(condicao.ids ?? [])})`;
+    case 'nenhum_de':
+      // COALESCE: quem nunca foi preenchido (a chave nem está no JSON) também "não é nenhum de".
+      return Prisma.sql`COALESCE(${valorJson(chave)}, '') NOT IN (${Prisma.join(condicao.ids ?? [])})`;
     case 'contem':
       return Prisma.sql`${textoJson(chave)} LIKE ${`%${escaparLike(texto)}%`}`;
     case 'nao_contem':
@@ -177,6 +180,7 @@ export async function carregarLote(
   lista_layout: LayoutPreenchimento[],
   opcao: { lote: number; tudo: boolean }
 ): Promise<ResultadoConsulta> {
+  const inicio = performance.now();
   const lista_encontrado = await listarRegistroFiltrado(prisma, entidadeId, lista_campo, filtro);
   const lista_lote: bigint[][] = [[]];
   let ocupado = 0;
@@ -198,23 +202,21 @@ export async function carregarLote(
 
   const lote = Math.min(Math.max(1, opcao.lote), lista_lote.length);
 
-  return {
-    lista_registro: await montarLinha(lista_lote[lote - 1], lista_campo, lista_layout),
-    total: lista_encontrado.length,
-    bytes,
-    lote,
-    totalLote: lista_lote.length,
-    tudo: opcao.tudo,
-  };
+  const lista_registro = await montarLinha(lista_lote[lote - 1], lista_campo, lista_layout);
+
+  return { lista_registro, total: lista_encontrado.length, bytes, lote, totalLote: lista_lote.length, tudo: opcao.tudo, ms: performance.now() - inicio };
 }
 
 /**
  * Registros da entidade que atendem aos filtros (do mais recente ao mais antigo), só com ID e
  * tamanho de `dados`. Os filtros já devem ter passado por `sanitizarFiltro`.
+ *
+ * @param desde Só os registros a partir deste ID (a amostra de {@link estimarFiltro}).
  */
-export async function listarRegistroFiltrado(db: Banco, entidadeId: bigint, lista_campo: CampoEntidade[], filtro: Filtro) {
+export async function listarRegistroFiltrado(db: Banco, entidadeId: bigint, lista_campo: CampoEntidade[], filtro: Filtro, desde: bigint | null = null) {
+  const amostra = desde ? Prisma.sql`AND r.id >= ${desde}` : Prisma.empty;
   const lista_linha = await db.$queryRaw<{ id: bigint; tamanho: unknown }[]>`
-    SELECT r.id, LENGTH(r.dados) AS tamanho FROM registro r WHERE ${sqlFiltro(entidadeId, filtro, lista_campo)} ORDER BY r.id DESC`;
+    SELECT r.id, LENGTH(r.dados) AS tamanho FROM registro r WHERE ${sqlFiltro(entidadeId, filtro, lista_campo)} ${amostra} ORDER BY r.id DESC`;
 
   const lista_encontrado = lista_linha.map((linha) => ({ id: BigInt(linha.id), tamanho: Number(linha.tamanho) }));
 
@@ -235,6 +237,65 @@ export async function listarRegistroFiltrado(db: Banco, entidadeId: bigint, list
   );
 
   return lista_encontrado.filter((linha) => lista_id_pendente.has(linha.id));
+}
+
+/** Registros usados para estimar o tempo de um filtro, e quantos deles são carregados por inteiro. */
+const AMOSTRA = 2_000;
+const AMOSTRA_LINHA = 200;
+
+/** A condição é resolvida pela tabela de índices, sem ler o JSON de cada registro? */
+const usaIndice = (campo: CampoEntidade | undefined, op: CondicaoFiltro['op']) => !!campo && temIndice(campo) && (op === 'igual' || op === 'entre');
+
+/**
+ * Quanto o banco deve demorar para aplicar os filtros e trazer o primeiro lote. O filtro roda de
+ * verdade nos {@link AMOSTRA} registros mais recentes, e o tempo é projetado para o total. É uma
+ * aproximação: varia com o uso do servidor e com o que já está na memória do banco.
+ *
+ * Os filtros já devem ter passado por `sanitizarFiltro`.
+ *
+ * @returns `total`: registros que o banco precisa examinar; `ms`: tempo estimado.
+ */
+export async function estimarFiltro(entidadeId: bigint, lista_campo: CampoEntidade[], filtro: Filtro, lista_layout: LayoutPreenchimento[]) {
+  // O período de cadastro tem índice: os registros fora dele nem são lidos.
+  const periodo = filtro.periodo?.coluna === 'criado_em' ? filtro.periodo : null;
+  const where = sqlFiltro(entidadeId, { periodo, condicoes: [], pendencias: null }, lista_campo);
+  const [contagem] = await prisma.$queryRaw<{ total: unknown }[]>`SELECT COUNT(*) AS total FROM registro r WHERE ${where}`;
+  const total = Number(String(contagem?.total ?? 0));
+
+  if (!total) return { total: 0, ms: 0 };
+
+  const inicio = performance.now();
+  const [corte] = await prisma.$queryRaw<{ id: bigint }[]>`
+    SELECT r.id FROM registro r WHERE ${where} ORDER BY r.id DESC LIMIT 1 OFFSET ${Math.min(total, AMOSTRA) - 1}`;
+  /** Tempo de ir ao banco e voltar, que não cresce com a quantidade de registros. */
+  const fixo = performance.now() - inicio;
+
+  const inicioFiltro = performance.now();
+  const lista_encontrado = await listarRegistroFiltrado(prisma, entidadeId, lista_campo, filtro, corte ? BigInt(corte.id) : null);
+  const amostra = performance.now() - inicioFiltro;
+
+  const inicioLinha = performance.now();
+  const lista_linha = await montarLinha(
+    lista_encontrado.slice(0, AMOSTRA_LINHA).map((linha) => linha.id),
+    lista_campo,
+    lista_layout
+  );
+  const carga = performance.now() - inicioLinha;
+
+  const campoPorChave = new Map(lista_campo.map((campo) => [campo.chave, campo]));
+  const peloIndice =
+    (!!filtro.periodo && usaIndice(campoPorChave.get(filtro.periodo.coluna), 'entre')) ||
+    filtro.condicoes.some((condicao) => usaIndice(campoPorChave.get(condicao.chave), condicao.op));
+  // Pelo índice, o custo já é quase o mesmo com ou sem a amostra: não se multiplica.
+  const proporcao = peloIndice ? 1 : Math.max(1, total / AMOSTRA);
+  const tamanhoLinha = lista_encontrado.reduce((soma, linha) => soma + linha.tamanho + TAMANHO_LINHA, 0) / (lista_encontrado.length || 1);
+  /** Linhas do primeiro lote: o que for encontrado, até a trava de tamanho. */
+  const totalLinha = Math.min(lista_encontrado.length * Math.max(1, total / AMOSTRA), LIMITE_LOTE / tamanhoLinha);
+
+  return {
+    total,
+    ms: fixo + Math.max(0, amostra - fixo) * proporcao + (lista_linha.length ? fixo + Math.max(0, carga - fixo) * (totalLinha / lista_linha.length) : 0),
+  };
 }
 
 /** Alguma coisa no formulário pode deixar um registro salvo em desacordo? */

@@ -32,7 +32,7 @@ export const ehListaChave = (valor: unknown): valor is string[] => Array.isArray
 export function rotuloSentido(tipo: TipoCampo): Record<Sentido, string> {
   if (ehNumerico(tipo)) return { crescente: 'Menor para o maior', decrescente: 'Maior para o menor' };
   if (ehData(tipo)) return { crescente: 'Mais antigo primeiro', decrescente: 'Mais recente primeiro' };
-  if (tipo === 'booleano') return { crescente: 'Não primeiro', decrescente: 'Sim primeiro' };
+  if (tipo === 'opcao') return { crescente: 'Ordem das opções', decrescente: 'Ordem inversa das opções' };
 
   return { crescente: 'A a Z', decrescente: 'Z a A' };
 }
@@ -42,7 +42,6 @@ const comparadorTexto = new Intl.Collator('pt-BR', { sensitivity: 'base', numeri
 
 function comparar(a: unknown, b: unknown, tipo: TipoCampo) {
   if (typeof a === 'number' && typeof b === 'number') return a - b;
-  if (typeof a === 'boolean' && typeof b === 'boolean') return Number(a) - Number(b);
 
   const textoA = String(a);
   const textoB = String(b);
@@ -65,6 +64,13 @@ function leitorColuna(chave: string, lista_coluna: ColunaTabela[]): { tipo: Tipo
   }
 
   const coluna = lista_coluna.find((item) => item.chave === chave);
+
+  // Opções seguem a ordem definida pelo dono (Pendente, Conferida...), não a alfabética.
+  if (coluna?.tipo === 'opcao') {
+    const posicaoPorOpcao = new Map(Object.keys(coluna.formato.rotuloPorOpcao).map((opcao, i) => [opcao, i]));
+
+    return { tipo: 'opcao', ler: (registro) => posicaoPorOpcao.get(String(valorCelula(coluna, registro))) };
+  }
 
   return coluna ? { tipo: coluna.tipo, ler: (registro) => valorCelula(coluna, registro) } : null;
 }

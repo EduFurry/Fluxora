@@ -108,7 +108,15 @@ export default async function Page({ params, searchParams }: Props) {
           layoutInicial={parametro(busca.formulario) ?? null}
           lista_coluna={lista_coluna}
           lista_registro={consulta.lista_registro}
-          lote={{ total: consulta.total, bytes: consulta.bytes, lote: consulta.lote, totalLote: consulta.totalLote, tudo: consulta.tudo, totalEntidade }}
+          lote={{
+            total: consulta.total,
+            bytes: consulta.bytes,
+            lote: consulta.lote,
+            totalLote: consulta.totalLote,
+            tudo: consulta.tudo,
+            totalEntidade,
+            ms: consulta.ms,
+          }}
           filtro={filtro}
           rotuloPorId={rotuloPorId}
           lista_regra={lista_regra}

@@ -28,7 +28,7 @@ import { z } from 'zod';
 
 export type ResultadoRegistro = { erro: string; erroPorChave?: Record<string, string> } | { ok: true };
 
-const entradaSchema = z.object({ Formulario_id: z.string().nullable(), valorPorChave: z.record(z.string(), z.union([z.string(), z.boolean()])) });
+const entradaSchema = z.object({ Formulario_id: z.string().nullable(), valorPorChave: z.record(z.string(), z.string()) });
 
 const novoRegistroSchema = entradaSchema.extend({ Entidade_id: z.string() });
 
@@ -110,7 +110,7 @@ async function validarGravacao(
         regra.chave,
         regra.tipo === 'relacionamento'
           ? (anterior.destinoPorCampo.get(BigInt(regra.campoId))?.toString() ?? '')
-          : valorParaEntrada(regra.tipo, anterior.dados[regra.chave]),
+          : valorParaEntrada(anterior.dados[regra.chave]),
       ])
     );
   const listarDia = listarDiaEdicao(valorPorChave, original, anterior?.lista_dia ?? []);

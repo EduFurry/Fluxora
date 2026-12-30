@@ -1,5 +1,5 @@
 import { formatarDataCurta, formatarDataHoraLocal } from '@/lib/datas';
-import { ehNumerico, type FormatoCampo, type TipoCampo } from '@/lib/schemas/entidades';
+import { ehNumerico, ehOpcao, type FormatoCampo, type TipoCampo } from '@/lib/schemas/entidades';
 
 /** Leitura (texto digitado → valor) e exibição (valor → texto) dos tipos de campo. */
 
@@ -78,11 +78,19 @@ export function formatarValor(tipo: TipoCampo, valor: unknown, formato: FormatoC
       return formatarDataCurta(String(valor));
     case 'data_hora':
       return formatarDataHoraLocal(String(valor));
-    case 'booleano':
-      return valor === true ? 'Sim' : 'Não';
+    case 'opcao':
+      return ehOpcao(formato, valor) ? formato.rotuloPorOpcao[valor] : String(valor);
     default:
       return String(valor);
   }
+}
+
+/** Tempo aproximado de uma operação, para quem vai esperar por ela. */
+export function formatarDuracao(ms: number) {
+  if (ms < 100) return 'menos de 0,1 s';
+  if (ms >= 90_000) return `≈ ${Math.round(ms / 60_000)} min`;
+
+  return `≈ ${(ms / 1_000).toLocaleString('pt-BR', { maximumFractionDigits: ms < 10_000 ? 1 : 0 })} s`;
 }
 
 /** Número guardado (com ponto) → texto do input (com vírgula). */

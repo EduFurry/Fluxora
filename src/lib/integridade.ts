@@ -144,6 +144,19 @@ export async function listarCampoPreenchido(db: Banco, entidadeId: bigint, lista
   return new Set(lista_campo.filter((_, i) => Number(linha[`c${i}`]) === 1).map((campo) => campo.id));
 }
 
+/** Quais destas opções de um campo estão em uso, e em quantos registros. */
+export async function listarUsoOpcao(db: Banco, entidadeId: bigint, chaveCampo: string, lista_opcao: string[]) {
+  if (!lista_opcao.length) return [];
+
+  const lista_linha = await db.$queryRaw<{ opcao: string; total: bigint }[]>`
+    SELECT JSON_VALUE(dados, ${caminhoCampo(chaveCampo)}) AS opcao, COUNT(*) AS total
+    FROM registro
+    WHERE Entidade_id = ${entidadeId} AND JSON_VALUE(dados, ${caminhoCampo(chaveCampo)}) IN (${Prisma.join(lista_opcao)})
+    GROUP BY opcao`;
+
+  return lista_linha.map((linha) => ({ opcao: linha.opcao, total: Number(linha.total) }));
+}
+
 export type Referencia = { entidade: string; total: number };
 
 /**

@@ -1,6 +1,6 @@
 import { hoje, mesDe } from '@/lib/datas';
 import { dataValida, lerNumero } from '@/lib/formatos';
-import { ehData, ehNumerico, type TipoCampo } from '@/lib/schemas/entidades';
+import { CHAVE_OPCAO, ehData, ehNumerico, type TipoCampo } from '@/lib/schemas/entidades';
 import { z } from 'zod';
 
 /**
@@ -15,7 +15,7 @@ export type ColunaSistema = keyof typeof COLUNA_SISTEMA;
 
 export const ehColunaSistema = (coluna: string): coluna is ColunaSistema => Object.hasOwn(COLUNA_SISTEMA, coluna);
 
-export const LISTA_OPERADOR_FILTRO = ['contem', 'nao_contem', 'igual', 'entre', 'sim', 'nao', 'algum_de', 'vazio', 'preenchido'] as const;
+export const LISTA_OPERADOR_FILTRO = ['contem', 'nao_contem', 'igual', 'entre', 'algum_de', 'nenhum_de', 'vazio', 'preenchido'] as const;
 
 export type OperadorFiltro = (typeof LISTA_OPERADOR_FILTRO)[number];
 
@@ -24,9 +24,8 @@ export const ROTULO_OPERADOR_FILTRO: Record<OperadorFiltro, string> = {
   nao_contem: 'não contém',
   igual: 'é igual a',
   entre: 'entre',
-  sim: 'é Sim',
-  nao: 'é Não',
   algum_de: 'é um de',
+  nenhum_de: 'não é nenhum de',
   vazio: 'está vazio',
   preenchido: 'está preenchido',
 };
@@ -39,22 +38,22 @@ export const OPERADOR_FILTRO_POR_TIPO: Record<TipoCampo, OperadorFiltro[]> = {
   percentual: ['entre', 'igual', 'vazio', 'preenchido'],
   data: ['entre', 'igual', 'vazio', 'preenchido'],
   data_hora: ['entre', 'igual', 'vazio', 'preenchido'],
-  booleano: ['sim', 'nao'],
+  opcao: ['algum_de', 'nenhum_de', 'vazio', 'preenchido'],
   relacionamento: ['algum_de', 'vazio', 'preenchido'],
 };
 
-/** Máximo de registros escolhidos num filtro "é um de". */
+/** Máximo de registros (ou opções) escolhidos num filtro "é um de". */
 export const MAXIMO_ID_FILTRO = 50;
+
+const ID_REGISTRO = /^[1-9]\d{0,18}$/;
 
 const condicaoSchema = z.object({
   chave: z.string().max(36),
   op: z.enum(LISTA_OPERADOR_FILTRO),
   valor: z.string().max(255).optional(),
   valor2: z.string().max(255).optional(),
-  ids: z
-    .array(z.string().regex(/^[1-9]\d{0,18}$/))
-    .max(MAXIMO_ID_FILTRO)
-    .optional(),
+  /** IDs dos registros, nos objetos; chaves das opções, nas listas de opções. */
+  ids: z.array(z.string().max(36)).max(MAXIMO_ID_FILTRO).optional(),
 });
 
 export type CondicaoFiltro = z.infer<typeof condicaoSchema>;
@@ -110,7 +109,8 @@ export function condicaoCompleta(condicao: CondicaoFiltro, tipo: TipoCampo) {
     case 'nao_contem':
       return valido(condicao.valor);
     case 'algum_de':
-      return !!condicao.ids?.length;
+    case 'nenhum_de':
+      return !!condicao.ids?.length && condicao.ids.every((id) => (tipo === 'opcao' ? CHAVE_OPCAO : ID_REGISTRO).test(id));
     default:
       return true;
   }

@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { ehData, ehNumerico } from '@/lib/schemas/entidades';
+import { ehData, ehNumerico, listarOpcao } from '@/lib/schemas/entidades';
 import {
   CLASSE_COR,
   LISTA_COR,
@@ -98,7 +98,7 @@ function Editor({ entidadeId, lista_coluna, lista_regra, aoFechar }: Props & { a
 
     for (const { uid: _uid, ...regra } of lista_linha) {
       const coluna = lista_coluna.find((item) => item.chave === regra.chave);
-      const resultado = coluna ? normalizarRegra(regra, coluna.tipo, coluna.nome) : { erro: 'Uma das colunas não existe mais.' };
+      const resultado = coluna ? normalizarRegra(regra, coluna) : { erro: 'Uma das colunas não existe mais.' };
 
       if ('erro' in resultado) return void toast.error(resultado.erro);
       // Vai como foi digitada: quem normaliza é o servidor (normalizar duas vezes mudaria "1,234" em moeda).
@@ -130,20 +130,31 @@ function Editor({ entidadeId, lista_coluna, lista_regra, aoFechar }: Props & { a
           <ol className="grid gap-2">
             {lista_linha.map((linha, indice) => {
               const tipo = tipoPorChave.get(linha.chave) ?? 'texto';
+              const formato = lista_coluna.find((coluna) => coluna.chave === linha.chave)?.formato;
               const lista_operador = OPERADOR_FORMATACAO_POR_TIPO[tipo];
               const quantos = totalValorOperador(linha.operador);
-              const entrada = (campo: 'valor' | 'valor2', rotulo: string) => (
-                <Input
-                  type={ehData(tipo) ? 'date' : 'text'}
-                  inputMode={ehNumerico(tipo) ? 'decimal' : undefined}
-                  value={linha[campo] ?? ''}
-                  onChange={(e) => alterar(linha.uid, { [campo]: e.target.value })}
-                  placeholder={rotulo}
-                  aria-label={rotulo}
-                  maxLength={255}
-                  className={cn('h-7', ehData(tipo) ? 'w-36' : 'w-28')}
-                />
-              );
+              const entrada = (campo: 'valor' | 'valor2', rotulo: string) =>
+                tipo === 'opcao' && formato ? (
+                  <Escolha
+                    lista_item={listarOpcao(formato)}
+                    valor={linha[campo] || null}
+                    aoEscolher={(valor) => alterar(linha.uid, { [campo]: valor })}
+                    rotulo="Opção"
+                    placeholder="Escolha a opção"
+                    className="max-w-44"
+                  />
+                ) : (
+                  <Input
+                    type={ehData(tipo) ? 'date' : 'text'}
+                    inputMode={ehNumerico(tipo) ? 'decimal' : undefined}
+                    value={linha[campo] ?? ''}
+                    onChange={(e) => alterar(linha.uid, { [campo]: e.target.value })}
+                    placeholder={rotulo}
+                    aria-label={rotulo}
+                    maxLength={255}
+                    className={cn('h-7', ehData(tipo) ? 'w-36' : 'w-28')}
+                  />
+                );
 
               return (
                 <li key={linha.uid} className="flex flex-wrap items-center gap-2 rounded-lg border p-2">

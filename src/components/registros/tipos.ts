@@ -55,4 +55,6 @@ export type InfoLote = {
   tudo: boolean;
   /** Registros da entidade, sem filtros (para distinguir "vazia" de "nada encontrado"). */
   totalEntidade: number;
+  /** Tempo que o banco levou nesta busca, em milissegundos. */
+  ms: number;
 };

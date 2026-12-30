@@ -664,7 +664,7 @@ function PainelPropriedades({
       </div>
 
       <div className="grid gap-2">
-        <Label htmlFor="prop-placeholder">{campo.tipo === 'booleano' ? 'Texto ao lado da caixa' : 'Texto de exemplo (placeholder)'}</Label>
+        <Label htmlFor="prop-placeholder">Texto de exemplo (placeholder)</Label>
         <Input id="prop-placeholder" value={item.placeholder} onChange={(e) => aoAlterar({ placeholder: e.target.value })} maxLength={255} />
       </div>
 

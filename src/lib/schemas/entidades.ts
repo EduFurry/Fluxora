@@ -1,7 +1,8 @@
 import { textoOpcional } from '@/lib/schemas/comum';
+import { comparavel } from '@/lib/texto';
 import { z } from 'zod';
 
-export const LISTA_TIPO_CAMPO = ['texto', 'texto_longo', 'numero', 'moeda', 'percentual', 'data', 'data_hora', 'booleano', 'relacionamento'] as const;
+export const LISTA_TIPO_CAMPO = ['texto', 'texto_longo', 'numero', 'moeda', 'percentual', 'data', 'data_hora', 'opcao', 'relacionamento'] as const;
 
 export type TipoCampo = (typeof LISTA_TIPO_CAMPO)[number];
 
@@ -13,7 +14,7 @@ export const ROTULO_TIPO_CAMPO: Record<TipoCampo, string> = {
   percentual: 'Percentual',
   data: 'Data',
   data_hora: 'Data e hora',
-  booleano: 'Sim/Não',
+  opcao: 'Lista de opções',
   relacionamento: 'Objeto (entidade)',
 };
 
@@ -25,8 +26,8 @@ export const ehNumerico = (tipo: TipoCampo) => LISTA_TIPO_NUMERICO.includes(tipo
 export const ehData = (tipo: TipoCampo) => tipo === 'data' || tipo === 'data_hora';
 
 /**
- * Tipos que podem ser únicos ou indexados. Texto longo e Sim/Não não têm uso para isso, e
- * objetos já são vínculos indexados em `registro_relacionamento`.
+ * Tipos que podem ser únicos ou indexados. Texto longo e lista de opções não têm uso para isso,
+ * e objetos já são vínculos indexados em `registro_relacionamento`.
  */
 export const aceitaIndice = (tipo: TipoCampo) => tipo === 'texto' || ehNumerico(tipo) || ehData(tipo);
 
@@ -43,16 +44,36 @@ export const SIMBOLO_MOEDA: Record<Moeda, string> = { BRL: 'R$', USD: 'US$', EUR
 
 export const MAXIMO_CASA_DECIMAL = 6;
 
-const formatoSchema = z.object({
+const formatoNumericoSchema = z.object({
   /** Casas decimais exibidas; `null` = automático. O valor guardado nunca é arredondado. */
   casas: z.number().int().min(0).max(MAXIMO_CASA_DECIMAL).nullable().default(null),
   moeda: z.enum(LISTA_MOEDA, 'Moeda inválida.').default('BRL'),
 });
 
+/** Chave de uma opção: um UUID gerado no servidor, como a chave do campo. Nunca muda nem é reaproveitada. */
+export const CHAVE_OPCAO = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+const formatoSchema = formatoNumericoSchema.extend({
+  /**
+   * Opções do campo, na ordem definida pelo dono: chave aleatória → texto. O registro guarda a
+   * chave; o texto é ao mesmo tempo o valor e o que aparece. Renomear uma opção vale para todos
+   * os registros que a usam.
+   */
+  rotuloPorOpcao: z.record(z.string().regex(CHAVE_OPCAO), z.string()).default({}),
+});
+
 /** Como o valor é exibido. Fica em `campo_entidade.configuracao` e vale para tabela, formulários e exportação. */
 export type FormatoCampo = z.infer<typeof formatoSchema>;
 
-export const FORMATO_PADRAO: FormatoCampo = { casas: null, moeda: 'BRL' };
+export const FORMATO_PADRAO: FormatoCampo = { casas: null, moeda: 'BRL', rotuloPorOpcao: {} };
+
+/** A opção existe neste campo? */
+export const ehOpcao = (formato: FormatoCampo, chave: unknown): chave is string => typeof chave === 'string' && Object.hasOwn(formato.rotuloPorOpcao, chave);
+
+/** Opções do campo no formato das listas de escolha da interface. */
+export const listarOpcao = (formato: FormatoCampo) => Object.entries(formato.rotuloPorOpcao).map(([valor, rotulo]) => ({ valor, rotulo }));
+
+export const MAXIMO_OPCAO = 50;
 
 /** Lê o formato guardado; ausente ou inválido vira o padrão. */
 export function lerFormato(configuracao: string | null): FormatoCampo {
@@ -89,11 +110,29 @@ const campoSchema = z
     /** Filtros por este campo usam o índice. Campos únicos são sempre indexados. */
     indexado: z.boolean().default(false),
     Entidade_destino_id: z.string().nullish(),
-    formato: formatoSchema.default(FORMATO_PADRAO),
+    formato: formatoNumericoSchema.default(FORMATO_PADRAO),
+    /** Opções, na ordem de exibição. `chave` só nas que já existem: a das novas é gerada no servidor. */
+    lista_opcao: z
+      .array(
+        z.object({
+          chave: z.string().max(36).nullish(),
+          rotulo: z.string().trim().min(1, 'Preencha o texto de todas as opções.').max(100, 'Opção muito longa (máx. 100 caracteres).'),
+        })
+      )
+      .max(MAXIMO_OPCAO, `Máximo de ${MAXIMO_OPCAO} opções por campo.`)
+      .default([]),
   })
   .superRefine((campo, ctx) => {
     if (campo.tipo === 'relacionamento' && !campo.Entidade_destino_id)
       ctx.addIssue({ code: 'custom', message: `Escolha a entidade relacionada do campo "${campo.nome}".`, path: ['Entidade_destino_id'] });
+    if (campo.tipo !== 'opcao') return;
+    if (!campo.lista_opcao.length) ctx.addIssue({ code: 'custom', message: `Adicione pelo menos uma opção ao campo "${campo.nome}".`, path: ['lista_opcao'] });
+
+    // O texto é o valor da opção: duas iguais não teriam como ser diferenciadas.
+    const lista_rotulo = campo.lista_opcao.map((opcao) => comparavel(opcao.rotulo));
+    const repetida = campo.lista_opcao.find((_, i) => lista_rotulo.indexOf(lista_rotulo[i]) !== i);
+
+    if (repetida) ctx.addIssue({ code: 'custom', message: `O campo "${campo.nome}" tem mais de uma opção "${repetida.rotulo}".`, path: ['lista_opcao'] });
   });
 
 /** Nomes repetidos entre os campos visíveis. Campos ocultos não contam: um novo campo com o mesmo nome ganha outra identidade. */

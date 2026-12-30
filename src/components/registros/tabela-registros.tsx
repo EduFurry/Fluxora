@@ -23,6 +23,7 @@ import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { usePreferencia } from '@/hooks/use-preferencia';
 import { hoje } from '@/lib/datas';
+import { montarTeste, type FiltroTela } from '@/lib/filtro-tela';
 import { LISTA_FUNCAO_RESUMO, resumir, RESUMO_POR_TIPO, resumoPadrao, ROTULO_RESUMO, type FuncaoResumo } from '@/lib/resumo';
 import { ehNumerico } from '@/lib/schemas/entidades';
 import type { Filtro } from '@/lib/schemas/filtros';
@@ -65,6 +66,8 @@ type Props = {
   carregando: boolean;
   /** Filtros aplicados e quantos registros os atendem no banco (para "selecionar todos do banco"). */
   filtro: Filtro;
+  /** Filtro aplicado aqui, sobre os registros carregados (`null` = nenhum). */
+  filtroTela: FiltroTela | null;
   totalFiltrado: number;
   podeExcluir: boolean;
   /** Depois de uma exclusão em massa (ex.: sair do modo de edição). */
@@ -97,6 +100,7 @@ export function TabelaRegistros({
   aoSelecionar,
   carregando,
   filtro,
+  filtroTela,
   totalFiltrado,
   podeExcluir,
   aoExcluirEmMassa,
@@ -120,9 +124,13 @@ export function TabelaRegistros({
   /** Pelo menos um campo da entidade fica na tela. */
   const podeOcultar = (chave: string) => lista_coluna.length > 1 || lista_coluna[0]?.chave !== chave;
 
+  // ------------------------------------------------------------ filtro de tela
+  const soPagina = filtroTela?.escopo === 'pagina';
+  const atende = useMemo(() => filtroTela && montarTeste(filtroTela.filtro, lista_coluna_total), [filtroTela, lista_coluna_total]);
+  /** Registros da tabela, em ordem. No filtro "esta página" são todos: as linhas saem depois, de cada página. */
   const lista_registro = useMemo(
-    () => ordenarRegistro(lista_registro_original, ordem, lista_coluna_total),
-    [lista_registro_original, ordem, lista_coluna_total]
+    () => ordenarRegistro(atende && !soPagina ? lista_registro_original.filter(atende) : lista_registro_original, ordem, lista_coluna_total),
+    [lista_registro_original, atende, soPagina, ordem, lista_coluna_total]
   );
 
   function ordenar(nova: Ordem | null) {
@@ -144,7 +152,7 @@ export function TabelaRegistros({
   const totalPagina = Math.max(1, Math.ceil(lista_registro.length / linhaPorPagina));
   const pagina = Math.min(paginaEscolhida, totalPagina);
   const inicio = (pagina - 1) * linhaPorPagina;
-  const lista_registro_pagina = lista_registro.slice(inicio, inicio + linhaPorPagina);
+  const lista_registro_pagina = lista_registro.slice(inicio, inicio + linhaPorPagina).filter((registro) => !soPagina || atende!(registro));
   const hojeTexto = useMemo(() => hoje(), []);
   const regraPorChave = useMemo(() => Map.groupBy(lista_regra, (regra) => regra.chave), [lista_regra]);
   const funcaoColuna = (coluna: ColunaTabela) => resumoPorColuna[coluna.chave] ?? resumoPadrao(coluna.tipo);
@@ -154,7 +162,13 @@ export function TabelaRegistros({
   /** Seleção congelada no clique em "Exportar" (o diálogo aberto não muda com a tabela). */
   const [exportacao, setExportacao] = useState<{ selecao: Selecao; quantidade: number } | null>(null);
   const [excluindo, startExclusao] = useTransition();
-  const lista_id_carregado = useMemo(() => new Set(lista_registro.map((registro) => registro.id)), [lista_registro]);
+  /** Carregados e não escondidos por um filtro de tela: o que está escondido nunca entra numa ação em massa. */
+  const lista_id_carregado = useMemo(
+    () => new Set(lista_registro.filter((registro) => !soPagina || atende!(registro)).map((registro) => registro.id)),
+    [lista_registro, soPagina, atende]
+  );
+  /** "Todos do banco" segue os filtros do banco: com um filtro de tela, pegaria registros escondidos. */
+  const podeMarcarBanco = !filtroTela && totalFiltrado > lista_registro.length;
   // Depois de excluir ou atualizar, IDs que não estão mais na tabela deixam de contar.
   const lista_id_marcado = marcacao.tipo === 'banco' ? [] : [...marcacao.lista_id].filter((id) => lista_id_carregado.has(id));
   const quantidade = marcacao.tipo === 'banco' ? totalFiltrado : lista_id_marcado.length;
@@ -162,6 +176,17 @@ export function TabelaRegistros({
   const paginaMarcada = lista_registro_pagina.length > 0 && lista_registro_pagina.every((registro) => marcado(registro.id));
   const algumMarcado = lista_registro_pagina.some((registro) => marcado(registro.id));
   const loteMarcado = marcacao.tipo === 'banco' || lista_id_marcado.length === lista_registro.length;
+
+  // Outro filtro de tela: a seleção era sobre as linhas de antes. Ajustado durante a renderização,
+  // para nenhuma ação em massa ver a seleção antiga com o filtro novo.
+  const [filtroAnterior, setFiltroAnterior] = useState(filtroTela);
+
+  if (filtroTela !== filtroAnterior) {
+    setFiltroAnterior(filtroTela);
+    setMarcacao(NENHUM);
+    // "Esta página" continua na página em que a pessoa está.
+    if (filtroTela?.escopo === 'carregados' || filtroAnterior?.escopo === 'carregados') setPagina(1);
+  }
 
   /** Sai do modo "todos do banco" mantendo marcados os carregados. */
   const listarIdMarcado = () => new Set(marcacao.tipo === 'banco' ? lista_id_carregado : lista_id_marcado);
@@ -289,7 +314,7 @@ export function TabelaRegistros({
               ? `Todos os ${quantidade.toLocaleString('pt-BR')} registros que atendem aos filtros`
               : `${quantidade.toLocaleString('pt-BR')} ${quantidade === 1 ? 'registro selecionado' : 'registros selecionados'}`}
           </span>
-          {marcacao.tipo !== 'banco' && loteMarcado && totalFiltrado > lista_registro.length && (
+          {marcacao.tipo !== 'banco' && loteMarcado && podeMarcarBanco && (
             <Button variant="link" size="sm" className="h-auto px-0" onClick={() => setMarcacao({ tipo: 'banco' })}>
               Selecionar todos os {totalFiltrado.toLocaleString('pt-BR')} que atendem aos filtros
             </Button>
@@ -369,10 +394,12 @@ export function TabelaRegistros({
                         <DropdownMenuItem onClick={() => marcarLinha(lista_registro_pagina, true)}>
                           Esta página ({lista_registro_pagina.length.toLocaleString('pt-BR')})
                         </DropdownMenuItem>
-                        <DropdownMenuItem onClick={() => setMarcacao({ tipo: 'ids', lista_id: new Set(lista_id_carregado) })}>
-                          Todos os carregados ({lista_registro.length.toLocaleString('pt-BR')})
-                        </DropdownMenuItem>
-                        {totalFiltrado > lista_registro.length && (
+                        {!soPagina && (
+                          <DropdownMenuItem onClick={() => setMarcacao({ tipo: 'ids', lista_id: new Set(lista_id_carregado) })}>
+                            {filtroTela ? 'Todos os filtrados' : 'Todos os carregados'} ({lista_registro.length.toLocaleString('pt-BR')})
+                          </DropdownMenuItem>
+                        )}
+                        {podeMarcarBanco && (
                           <DropdownMenuItem onClick={() => setMarcacao({ tipo: 'banco' })}>
                             Todos no banco que atendem aos filtros ({totalFiltrado.toLocaleString('pt-BR')})
                           </DropdownMenuItem>
@@ -401,6 +428,14 @@ export function TabelaRegistros({
             </TableRow>
           </TableHeader>
           <TableBody>
+            {!lista_registro_pagina.length && (
+              <TableRow className="hover:bg-transparent">
+                <TableCell colSpan={1 + lista_coluna.length + lista_coluna_fixa.length} className="text-muted-foreground h-24 text-center">
+                  {soPagina ? 'Nenhuma linha desta página atende ao filtro.' : 'Nenhum registro carregado atende ao filtro.'} Para procurar em todos, use
+                  &quot;Buscar o mesmo no banco&quot;.
+                </TableCell>
+              </TableRow>
+            )}
             {lista_registro_pagina.map((registro, indice) => {
               const ativo = registro.id === selecionado;
               const lista_problema = Object.values((formulario && registro.pendenciaPorLayout[formulario]) || {});
@@ -471,10 +506,10 @@ export function TabelaRegistros({
             })}
           </TableBody>
           <TableFooter className="bg-muted/30">
-            {totalPagina > 1 ? (
+            {totalPagina > 1 || soPagina ? (
               <>
                 {linhaResumo('Página', lista_registro_pagina, true)}
-                {linhaResumo('Total', null, false)}
+                {linhaResumo(soPagina ? 'Carregados' : 'Total', null, false)}
               </>
             ) : (
               linhaResumo('Total', null, true)
@@ -485,8 +520,12 @@ export function TabelaRegistros({
 
       <nav className="text-muted-foreground flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-sm" aria-label="Paginação">
         <span className="tabular-nums">
-          {lista_registro.length > 0 && `${(inicio + 1).toLocaleString('pt-BR')}–${(inicio + lista_registro_pagina.length).toLocaleString('pt-BR')} de `}
+          {soPagina
+            ? `${lista_registro_pagina.length.toLocaleString('pt-BR')} de ${Math.min(linhaPorPagina, lista_registro.length - inicio).toLocaleString('pt-BR')} linhas desta página · `
+            : lista_registro.length > 0 && `${(inicio + 1).toLocaleString('pt-BR')}–${(inicio + lista_registro_pagina.length).toLocaleString('pt-BR')} de `}
           {lista_registro.length.toLocaleString('pt-BR')} {lista_registro.length === 1 ? 'registro' : 'registros'}
+          {soPagina && ' carregados'}
+          {filtroTela && !soPagina && ` (de ${lista_registro_original.length.toLocaleString('pt-BR')} carregados)`}
           {!temResumo && ' · escolha um resumo no rodapé da coluna'}
         </span>
 

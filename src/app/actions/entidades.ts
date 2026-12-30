@@ -13,13 +13,23 @@ import {
   listarCampoPreenchido,
   listarCampoReferencia,
   listarReferenciaEntidade,
+  listarUsoOpcao,
   MENSAGEM_CONFLITO,
   travarEntidade,
   violouChaveEstrangeira,
 } from '@/lib/integridade';
 import { prisma } from '@/lib/prisma';
 import { parseId } from '@/lib/schemas/comum';
-import { aceitaIndice, edicaoEntidadeSchema, ehNumerico, type FormatoCampo, novaEntidadeSchema, type TipoCampo, tipoCompativel } from '@/lib/schemas/entidades';
+import {
+  aceitaIndice,
+  edicaoEntidadeSchema,
+  ehNumerico,
+  type FormatoCampo,
+  lerFormato,
+  novaEntidadeSchema,
+  type TipoCampo,
+  tipoCompativel,
+} from '@/lib/schemas/entidades';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { randomUUID } from 'node:crypto';
@@ -29,8 +39,23 @@ const SEM_PERMISSAO = 'Você não tem permissão para alterar esta entidade.';
 const TEMPO_LIMITE = { tempoLimite: 120_000 };
 const TELA_DESATUALIZADA = 'A entidade foi alterada em outra tela. Recarregue a página e tente de novo.';
 
-/** Formato de exibição para gravar em `configuracao`: só os tipos numéricos têm. */
-const configuracaoCampo = ({ tipo, formato }: { tipo: TipoCampo; formato: FormatoCampo }) => (ehNumerico(tipo) ? JSON.stringify(formato) : null);
+type ConfiguracaoInformada = { tipo: TipoCampo; formato: Pick<FormatoCampo, 'casas' | 'moeda'>; lista_opcao: { chave?: string | null; rotulo: string }[] };
+
+/**
+ * O que vai para `configuracao`: formato, nos tipos numéricos; opções (chave → texto), nas listas de opções.
+ *
+ * @param rotuloAtual Opções já salvas: só elas mantêm a chave. As demais ganham uma, gerada aqui.
+ */
+function configuracaoCampo({ tipo, formato, lista_opcao }: ConfiguracaoInformada, rotuloAtual: FormatoCampo['rotuloPorOpcao'] = {}) {
+  if (ehNumerico(tipo)) return JSON.stringify({ casas: formato.casas, moeda: formato.moeda });
+  if (tipo !== 'opcao') return null;
+
+  const rotuloPorOpcao = Object.fromEntries(
+    lista_opcao.map(({ chave, rotulo }) => [chave && Object.hasOwn(rotuloAtual, chave) ? chave : randomUUID(), rotulo])
+  );
+
+  return JSON.stringify({ rotuloPorOpcao });
+}
 
 /** Unicidade e índice, descartados nos tipos que não os aceitam. */
 const indiceCampo = ({ tipo, unico, indexado }: { tipo: TipoCampo; unico: boolean; indexado: boolean }) => ({
@@ -148,6 +173,7 @@ async function incluirCampoFormulario(tx: Prisma.TransactionClient, entidadeId: 
  * - Excluir um campo = ocultá-lo: definição, chave e valores ficam guardados; ele sai dos formulários.
  * - O tipo de um campo com valores, e o destino de um relacionamento com vínculos, não mudam.
  *   Exceção: número, moeda e percentual trocam entre si (o valor guardado é o mesmo número).
+ * - Renomear ou reordenar opções é livre: os registros guardam a chave da opção. Uma opção em uso não é removida.
  * - Mudar "único" ou "indexado" refaz os índices do campo. Um campo com valores repetidos não vira único.
  * - Campo que passa a ser obrigatório entra nos formulários que ainda não o têm.
  *
@@ -174,7 +200,17 @@ export async function editarEntidade(entidadeIdTexto: unknown, dados: unknown): 
 
       const lista_campo_atual = await tx.campo_entidade.findMany({
         where: { Entidade_id: entidadeId, excluido_em: null },
-        select: { id: true, chave: true, nome: true, tipo: true, obrigatorio: true, unico: true, indexado: true, Entidade_destino_id: true },
+        select: {
+          id: true,
+          chave: true,
+          nome: true,
+          tipo: true,
+          obrigatorio: true,
+          unico: true,
+          indexado: true,
+          configuracao: true,
+          Entidade_destino_id: true,
+        },
       });
       const visivelPorId = new Map(lista_campo_atual.map((campo) => [campo.id.toString(), campo]));
       const lista_id_informado = [...lista_campo.flatMap((campo) => (campo.id ? [campo.id] : [])), ...lista_excluir];
@@ -210,6 +246,24 @@ export async function editarEntidade(entidadeIdTexto: unknown, dados: unknown): 
         if (mudaDestino(i)) throw new ErroIntegridade(`A entidade relacionada do campo "${atual.nome}" não pode mudar: já há vínculos nele.`);
       }
 
+      // Opções que saem da lista: só as que nenhum registro usa.
+      for (const campo of lista_campo) {
+        const atual = campo.id ? visivelPorId.get(campo.id)! : null;
+
+        if (atual?.tipo !== 'opcao' || campo.tipo !== 'opcao') continue;
+
+        const { rotuloPorOpcao } = lerFormato(atual.configuracao);
+        const lista_mantida = new Set(campo.lista_opcao.map((opcao) => opcao.chave));
+        const lista_removida = Object.keys(rotuloPorOpcao).filter((chave) => !lista_mantida.has(chave));
+        const [emUso] = await listarUsoOpcao(tx, entidadeId, atual.chave, lista_removida);
+
+        if (emUso)
+          throw new ErroIntegridade(
+            `A opção "${rotuloPorOpcao[emUso.opcao]}" do campo "${atual.nome}" está em ${emUso.total} ${emUso.total === 1 ? 'registro' : 'registros'}. Troque o valor neles ou renomeie a opção.`
+          );
+        if (lista_removida.length) await tx.regra_formatacao.deleteMany({ where: { Campo_entidade_id: atual.id, valor: { in: lista_removida } } });
+      }
+
       if (await tx.entidade.findFirst({ where: { Espaco_trabalho_id: acesso.areaId, nome, id: { not: entidadeId } }, select: { id: true } }))
         throw new ErroIntegridade(`Já existe uma entidade chamada "${nome}" nesta área.`);
 
@@ -240,7 +294,7 @@ export async function editarEntidade(entidadeIdTexto: unknown, dados: unknown): 
           tipo: campo.tipo,
           obrigatorio: campo.obrigatorio,
           ...indiceCampo(campo),
-          configuracao: configuracaoCampo(campo),
+          configuracao: configuracaoCampo(campo, campo.id ? lerFormato(visivelPorId.get(campo.id)!.configuracao).rotuloPorOpcao : {}),
           Entidade_destino_id: lista_destino[ordem],
           ordem,
         };

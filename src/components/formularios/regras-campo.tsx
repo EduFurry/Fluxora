@@ -4,11 +4,10 @@ import type { CampoDisponivel, ItemLayout } from '@/components/formularios/const
 import { EntradaNumero } from '@/components/registros/entrada-numero';
 import { Escolha } from '@/components/registros/escolha';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { agora, hoje } from '@/lib/datas';
-import { ehData, ehNumerico, type TipoCampo } from '@/lib/schemas/entidades';
+import { ehData, ehNumerico, listarOpcao, type TipoCampo } from '@/lib/schemas/entidades';
 import { ehTamanho, MAXIMO_REGRA_CAMPO, OPERADOR_REGRA_POR_TIPO, type RegraValor, rotuloOperador, totalValorRegra } from '@/lib/schemas/regras';
 import { PlusIcon, XIcon } from 'lucide-react';
 
@@ -50,12 +49,15 @@ export function ValorPadrao({ campo, item, aoAlterar }: Props) {
             {item.padrao && item.padrao !== 'agora' && <Input {...comum} type="datetime-local" aria-label="Data e hora do valor padrão" />}
           </div>
         );
-      case 'booleano':
+      case 'opcao':
         return (
-          <Label className="flex items-center gap-2 font-normal">
-            <Checkbox id="prop-padrao" checked={item.padrao === 'true'} onCheckedChange={(marcado) => alterar(marcado ? 'true' : '')} />
-            Já vem marcado
-          </Label>
+          <Escolha
+            lista_item={[{ valor: 'nenhum', rotulo: 'Sem valor padrão' }, ...listarOpcao(campo.formato)]}
+            valor={item.padrao || 'nenhum'}
+            aoEscolher={(opcao) => alterar(opcao === 'nenhum' ? '' : opcao)}
+            rotulo="Valor padrão"
+            className="w-full"
+          />
         );
       default:
         return <Input {...comum} placeholder="Sem valor padrão" maxLength={campo.tipo === 'texto' ? 255 : 500} />;
@@ -117,6 +119,17 @@ export function RegrasCampo({ campo, item, aoAlterar }: Props) {
           if (ehTamanho(regra.operador)) return <Input {...comum} inputMode="numeric" placeholder="Quantidade de caracteres" />;
           if (ehNumerico(alvo!.tipo)) return <EntradaNumero {...comum} tipo={alvo!.tipo} formato={alvo!.formato} />;
           if (ehData(alvo!.tipo)) return <OperandoData valor={regra[chave] ?? ''} aoAlterar={(valor) => alterar(indice, { [chave]: valor })} rotulo={rotulo} />;
+          if (alvo!.tipo === 'opcao')
+            return (
+              <Escolha
+                lista_item={listarOpcao(alvo!.formato)}
+                valor={regra[chave] || null}
+                aoEscolher={(valor) => alterar(indice, { [chave]: valor })}
+                rotulo="Opção"
+                placeholder="Escolha a opção"
+                className="w-full"
+              />
+            );
 
           return <Input {...comum} maxLength={255} />;
         }

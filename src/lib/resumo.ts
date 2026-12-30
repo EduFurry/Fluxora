@@ -1,9 +1,9 @@
 import { formatarNumero, formatarValor } from '@/lib/formatos';
-import { ehData, type FormatoCampo, type TipoCampo } from '@/lib/schemas/entidades';
+import { ehData, type FormatoCampo, listarOpcao, type TipoCampo } from '@/lib/schemas/entidades';
 
 /** Linha de resumo da tabela, como a barra de status do Excel. */
 
-export const LISTA_FUNCAO_RESUMO = ['nenhum', 'soma', 'media', 'mediana', 'minimo', 'maximo', 'contagem', 'unicos', 'vazios', 'sim', 'nao'] as const;
+export const LISTA_FUNCAO_RESUMO = ['nenhum', 'soma', 'media', 'mediana', 'minimo', 'maximo', 'contagem', 'unicos', 'vazios', 'por_opcao'] as const;
 
 export type FuncaoResumo = (typeof LISTA_FUNCAO_RESUMO)[number];
 
@@ -17,8 +17,7 @@ export const ROTULO_RESUMO: Record<FuncaoResumo, string> = {
   contagem: 'Contagem',
   unicos: 'Valores únicos',
   vazios: 'Vazios',
-  sim: 'Qtd. de Sim',
-  nao: 'Qtd. de Não',
+  por_opcao: 'Qtd. por opção',
 };
 
 export const RESUMO_POR_TIPO: Record<TipoCampo, FuncaoResumo[]> = {
@@ -29,7 +28,7 @@ export const RESUMO_POR_TIPO: Record<TipoCampo, FuncaoResumo[]> = {
   data_hora: ['nenhum', 'minimo', 'maximo', 'contagem', 'unicos', 'vazios'],
   texto: ['nenhum', 'contagem', 'unicos', 'vazios'],
   texto_longo: ['nenhum', 'contagem', 'vazios'],
-  booleano: ['nenhum', 'sim', 'nao'],
+  opcao: ['nenhum', 'por_opcao', 'contagem', 'vazios'],
   relacionamento: ['nenhum', 'contagem', 'unicos', 'vazios'],
 };
 
@@ -67,10 +66,17 @@ export function resumir(funcao: FuncaoResumo, tipo: TipoCampo, lista_valor: unkn
       return inteiro.format(lista_valor.length - lista_preenchido.length);
     case 'unicos':
       return inteiro.format(new Set(lista_preenchido.map((valor) => (typeof valor === 'string' ? valor.toLocaleLowerCase('pt-BR') : String(valor)))).size);
-    case 'sim':
-      return inteiro.format(lista_valor.filter((valor) => valor === true).length);
-    case 'nao':
-      return inteiro.format(lista_valor.filter((valor) => valor === false).length);
+    case 'por_opcao': {
+      const totalPorOpcao = new Map<unknown, number>();
+
+      for (const valor of lista_preenchido) totalPorOpcao.set(valor, (totalPorOpcao.get(valor) ?? 0) + 1);
+
+      const lista_parte = listarOpcao(formato).flatMap(({ valor, rotulo }) =>
+        totalPorOpcao.has(valor) ? [`${rotulo}: ${inteiro.format(totalPorOpcao.get(valor)!)}`] : []
+      );
+
+      return lista_parte.join(' · ') || '—';
+    }
   }
 
   if (ehData(tipo)) {
