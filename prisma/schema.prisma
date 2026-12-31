@@ -433,3 +433,10 @@ model leitura_notificacao {
   @@id([Notificacao_id, Usuario_id])
   @@index([Usuario_id], map: "idx_leitura_notificacao_usuario")
 }
+
+/// Arquivos de `migration/` já aplicados neste banco. Cada um se registra na própria última linha
+/// (`scripts/migrar.mjs`).
+model migracao {
+  nome        String   @id @db.VarChar(150)
+  aplicada_em DateTime @default(now()) @db.DateTime(3)
+}

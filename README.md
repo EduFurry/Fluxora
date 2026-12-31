@@ -99,7 +99,8 @@ Pré-requisitos: Node.js, Docker e um certificado HTTPS local. O script `dev` us
 | Comando | O que faz |
 |---|---|
 | `npm run dev` | Servidor de desenvolvimento (HTTPS, porta 5500) |
-| `npm run build` | Gera o cliente do Prisma e compila para produção, com webpack |
+| `npm run build` | Gera o cliente do Prisma, compila para produção, com webpack, e aplica as migrações |
+| `npm run migrar` | Aplica no banco do `.env` as migrações pendentes de `migration/` |
 | `npm run start` | Servidor de produção |
 | `npm run format` | Formata o código com Prettier |
 | `npm run usuario` | Cadastro de usuários pela TI (veja abaixo) |
@@ -131,7 +132,7 @@ Vale para os planos web e cloud. O hPanel instala, compila e publica o app sozin
    npx prisma migrate diff --from-empty --to-schema prisma/schema.prisma --script -o fluxora.sql
    ```
 
-3. Mude o acesso do usuário do banco para leitura e escrita (*Read and write*). O app não precisa alterar a estrutura.
+3. O usuário do banco precisa de acesso total (*Full access*) nos deploys com migração nova. Nos outros, basta leitura e escrita (*Read and write*): o app não altera a estrutura.
 
 ### 2. Aplicação
 
@@ -177,22 +178,37 @@ Cole o resultado na aba **SQL** do phpMyAdmin. As outras operações funcionam d
 
 ### Atualizações
 
-Um `git push` na branch conectada, no repositório ligado à Hostinger, publica a versão nova. Se o `schema.prisma` mudou, aplique antes a diferença no banco (com o acesso do usuário em *Full access* durante a mudança):
+Um `git push` na branch conectada, no repositório ligado à Hostinger, publica a versão nova. O fim do build aplica no banco os arquivos novos de `migration/`. Se algum falhar, o build falha.
 
-```bash
-git show <commit publicado>:prisma/schema.prisma > anterior.prisma
-npx prisma migrate diff --from-schema anterior.prisma --to-schema prisma/schema.prisma --script
-```
+Toda mudança no `schema.prisma` precisa de um arquivo novo na pasta:
 
-Leia o SQL antes de rodar: um `DROP` apaga dados.
+1. Gere a diferença:
+
+   ```bash
+   git show <commit publicado>:prisma/schema.prisma > anterior.prisma
+   npx prisma migrate diff --from-schema anterior.prisma --to-schema prisma/schema.prisma --script
+   ```
+
+2. Salve em `migration/NNN-nome.sql`, com o próximo número. Nunca altere um arquivo já publicado.
+3. Deixe-o repetível (`IF NOT EXISTS`, `IF EXISTS`): o banco não desfaz um `CREATE` nem um `ALTER` se o arquivo parar no meio. Leia o SQL: um `DROP` apaga dados.
+4. Termine com o registro: ``INSERT IGNORE INTO `migracao` (`nome`) VALUES ('NNN-nome.sql');``
+
+Se o log do build mostrar `Migração não concluída`:
+
+- **`denied to user`:** mude o acesso do usuário do banco para *Full access* e publique de novo.
+- **`não foi possível conectar`:** o build não alcança o banco. Importe os arquivos novos pelo phpMyAdmin, defina a variável `MIGRACAO=manual` no hPanel e publique de novo. Com ela, o build não aplica nem confere nada: toda migração passa a ser importada à mão, antes do deploy.
+
+A pasta também pode ter cópias do banco e o `contas.sql`, com e-mails e senhas (hash). O Git só aceita dela os arquivos numerados.
 
 ## Estrutura
 
 ```
+migration/           # SQL aplicado no banco pelo build, em ordem
 prisma/
   schema.prisma      # fonte da verdade do banco
   migracoes/         # scripts que transformam dados existentes
 scripts/
+  migrar.mjs         # aplica as migrações de migration/
   usuario.mjs        # cadastro de usuários pela TI
 src/
   app/
@@ -239,10 +255,12 @@ src/
   - `compartilhamento_formulario`;
   - `sessao`;
   - `tentativa_login`.
+- **Controle:**
+  - `migracao`, com os arquivos de `migration/` já aplicados.
 
 ### Migrações de dados
 
-As mudanças que só alteram a estrutura usam `npx prisma db push`.
+As mudanças que só alteram a estrutura usam `npx prisma db push` no banco local e um arquivo em `migration/` na produção (veja "Atualizações").
 
 As que transformam dados existentes têm um script em `prisma/migracoes/`, que deve rodar **antes** do `db push`. Os scripts simulam por padrão e só gravam com `--aplicar`, numa transação única com conferência:
 
