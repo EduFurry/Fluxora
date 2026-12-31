@@ -1,8 +1,9 @@
 import 'server-only';
 
 import { Prisma } from '@/../prisma/prisma/client';
-import { chaveLayout, type LayoutPreenchimento, type RegistroTabela } from '@/components/registros/tipos';
+import { chaveLayout, type FluxoEntidade, type LayoutPreenchimento, type RegistroTabela } from '@/components/registros/tipos';
 import { hoje, inicioDiaUtc, somarDia } from '@/lib/datas';
+import { listarFluxoEntidade } from '@/lib/fluxos';
 import { lerNumero } from '@/lib/formatos';
 import { formatarDataHora } from '@/lib/helpers';
 import { peloIndice, temIndice } from '@/lib/indices';
@@ -178,6 +179,7 @@ export async function carregarLote(
   lista_campo: CampoEntidade[],
   filtro: Filtro,
   lista_layout: LayoutPreenchimento[],
+  fluxo: FluxoEntidade,
   opcao: { lote: number; tudo: boolean }
 ): Promise<ResultadoConsulta> {
   const inicio = performance.now();
@@ -202,7 +204,7 @@ export async function carregarLote(
 
   const lote = Math.min(Math.max(1, opcao.lote), lista_lote.length);
 
-  const lista_registro = await montarLinha(lista_lote[lote - 1], lista_campo, lista_layout);
+  const lista_registro = await montarLinha(lista_lote[lote - 1], lista_campo, lista_layout, fluxo);
 
   return { lista_registro, total: lista_encontrado.length, bytes, lote, totalLote: lista_lote.length, tudo: opcao.tudo, ms: performance.now() - inicio };
 }
@@ -232,7 +234,8 @@ export async function listarRegistroFiltrado(db: Banco, entidadeId: bigint, list
       db,
       lista_encontrado.map((linha) => linha.id),
       lista_campo,
-      layout
+      layout,
+      await listarFluxoEntidade(entidadeId, db)
     )
   );
 
@@ -278,7 +281,8 @@ export async function estimarFiltro(entidadeId: bigint, lista_campo: CampoEntida
   const lista_linha = await montarLinha(
     lista_encontrado.slice(0, AMOSTRA_LINHA).map((linha) => linha.id),
     lista_campo,
-    lista_layout
+    lista_layout,
+    SEM_FLUXO
   );
   const carga = performance.now() - inicioLinha;
 
@@ -301,20 +305,25 @@ export async function estimarFiltro(entidadeId: bigint, lista_campo: CampoEntida
 /** Alguma coisa no formulário pode deixar um registro salvo em desacordo? */
 const temRegra = (layout: LayoutPreenchimento) => layout.lista_linha.flat().some((campo) => campo.obrigatorio || campo.lista_regra.length);
 
-/** Pendências do registro neste formulário, pela chave do campo. */
+/** Pendências do registro neste formulário, pela chave do campo. O que veio de um fluxo só se corrige na origem: não conta aqui. */
 const pendenciaLayout = (registro: RegistroCompleto, layout: LayoutPreenchimento) =>
-  pendenciaRegistro(layout.lista_linha.flat(), registro.valorPorChave, registro.objetoPorChave, [hoje(), ...registro.lista_dia]);
+  pendenciaRegistro(
+    layout.lista_linha.flat().filter((campo) => !registro.lista_chave_travada.includes(campo.chave)),
+    registro.valorPorChave,
+    registro.objetoPorChave,
+    [hoje(), ...registro.lista_dia]
+  );
 
 /**
  * Registros em desacordo com o formulário. A conferência usa as mesmas funções da validação
  * (não é traduzida para SQL): o que o filtro mostra é exatamente o que o formulário recusaria.
  */
-async function listarIdPendente(db: Banco, lista_id: bigint[], lista_campo: CampoEntidade[], layout: LayoutPreenchimento) {
+async function listarIdPendente(db: Banco, lista_id: bigint[], lista_campo: CampoEntidade[], layout: LayoutPreenchimento, fluxo: FluxoEntidade) {
   const lista_id_pendente: bigint[] = [];
 
   if (!temRegra(layout)) return lista_id_pendente;
 
-  for await (const pedaco of lerRegistroCompleto(lista_id, lista_campo, db))
+  for await (const pedaco of lerRegistroCompleto(lista_id, lista_campo, db, fluxo))
     for (const registro of pedaco) if (Object.keys(pendenciaLayout(registro, layout)).length) lista_id_pendente.push(registro.id);
 
   return lista_id_pendente;
@@ -331,7 +340,8 @@ const LIMITE_CONTAGEM_PENDENCIA = 5_000;
 export async function contarPendencia(
   entidadeId: bigint,
   lista_campo: CampoEntidade[],
-  lista_layout: LayoutPreenchimento[]
+  lista_layout: LayoutPreenchimento[],
+  fluxo: FluxoEntidade
 ): Promise<Record<string, number> | null> {
   const totalPorLayout = Object.fromEntries(lista_layout.map((layout) => [chaveLayout(layout), 0]));
   const lista_layout_regra = lista_layout.filter(temRegra);
@@ -344,7 +354,9 @@ export async function contarPendencia(
 
   for await (const pedaco of lerRegistroCompleto(
     lista_registro.map((registro) => registro.id),
-    lista_campo
+    lista_campo,
+    prisma,
+    fluxo
   ))
     for (const registro of pedaco)
       for (const layout of lista_layout_regra) if (Object.keys(pendenciaLayout(registro, layout)).length) totalPorLayout[chaveLayout(layout)]++;
@@ -365,17 +377,32 @@ export type RegistroCompleto = {
   atualizado_por: string;
   /** Dias em que foi cadastrado e alterado pela última vez. */
   lista_dia: string[];
+  /** Fluxo que criou o registro e as colunas que ele preenche; e as entidades para onde ele foi enviado. */
+  fluxo: string | null;
+  lista_chave_travada: string[];
+  enviadoPara: string;
 };
+
+const SEM_FLUXO: FluxoEntidade = { lista_entrada: [], lista_saida: [] };
 
 /**
  * Busca os registros por inteiro, na ordem dos IDs, em pedaços de {@link PEDACO} (para não
  * montar listas `IN` enormes nem segurar tudo de uma vez ao exportar).
+ *
+ * @param fluxo Fluxos da entidade; sem eles, a ligação dos registros com outras entidades não é lida.
  */
-export async function* lerRegistroCompleto(lista_id: bigint[], lista_campo: CampoEntidade[], db: Banco = prisma): AsyncGenerator<RegistroCompleto[]> {
+export async function* lerRegistroCompleto(
+  lista_id: bigint[],
+  lista_campo: CampoEntidade[],
+  db: Banco = prisma,
+  { lista_entrada, lista_saida }: FluxoEntidade = SEM_FLUXO
+): AsyncGenerator<RegistroCompleto[]> {
   const lista_chave_simples = lista_campo.filter((campo) => campo.tipo !== 'relacionamento').map((campo) => campo.chave);
   const chavePorCampo = new Map(lista_campo.map((campo) => [campo.id, campo.chave]));
   const lista_destino = [...new Set(lista_campo.flatMap((campo) => (campo.Entidade_destino_id ? [campo.Entidade_destino_id] : [])))];
   const exibicao = await chaveExibicao(lista_destino, db);
+  const travadaPorFluxo = new Map(lista_entrada.map((fluxo) => [fluxo.id, fluxo.lista_chave]));
+  const destinoPorFluxo = new Map(lista_saida.map((fluxo) => [fluxo.id, fluxo.nome]));
 
   for (let inicio = 0; inicio < lista_id.length; inicio += PEDACO) {
     const pedaco = lista_id.slice(inicio, inicio + PEDACO);
@@ -392,6 +419,8 @@ export async function* lerRegistroCompleto(lista_id: bigint[], lista_campo: Camp
           orderBy: { ordem: 'asc' },
           select: { Campo_entidade_id: true, Registro_destino_id: true, destino: { select: { Entidade_id: true, dados: true } } },
         },
+        recebimento: lista_entrada.length ? { select: { Fluxo_id: true } } : false,
+        lista_envio: lista_saida.length ? { orderBy: { Fluxo_id: 'asc' }, select: { Fluxo_id: true } } : false,
       },
     });
     const porId = new Map(lista_registro.map((registro) => [registro.id, registro]));
@@ -420,6 +449,8 @@ export async function* lerRegistroCompleto(lista_id: bigint[], lista_campo: Camp
         };
       }
 
+      const fluxo = registro.recebimento?.Fluxo_id.toString() ?? null;
+
       return [
         {
           id: registro.id,
@@ -431,6 +462,9 @@ export async function* lerRegistroCompleto(lista_id: bigint[], lista_campo: Camp
           atualizado_em: registro.atualizado_em,
           atualizado_por: registro.atualizador.nome,
           lista_dia: [...new Set([hoje(registro.criado_em), hoje(registro.atualizado_em)])],
+          fluxo,
+          lista_chave_travada: (fluxo && travadaPorFluxo.get(fluxo)) || [],
+          enviadoPara: (registro.lista_envio ?? []).map((envio) => destinoPorFluxo.get(envio.Fluxo_id.toString()) ?? '').join(', '),
         },
       ];
     });
@@ -438,11 +472,16 @@ export async function* lerRegistroCompleto(lista_id: bigint[], lista_campo: Camp
 }
 
 /** Monta as linhas da tabela (na ordem dos IDs), com os nomes dos registros relacionados e as pendências em cada formulário. */
-async function montarLinha(lista_id: bigint[], lista_campo: CampoEntidade[], lista_layout: LayoutPreenchimento[]): Promise<RegistroTabela[]> {
+async function montarLinha(
+  lista_id: bigint[],
+  lista_campo: CampoEntidade[],
+  lista_layout: LayoutPreenchimento[],
+  fluxo: FluxoEntidade
+): Promise<RegistroTabela[]> {
   const lista_linha: RegistroTabela[] = [];
   const lista_layout_regra = lista_layout.filter(temRegra);
 
-  for await (const pedaco of lerRegistroCompleto(lista_id, lista_campo))
+  for await (const pedaco of lerRegistroCompleto(lista_id, lista_campo, prisma, fluxo))
     for (const registro of pedaco)
       lista_linha.push({
         id: registro.id.toString(),
@@ -459,9 +498,18 @@ async function montarLinha(lista_id: bigint[], lista_campo: CampoEntidade[], lis
             .map((layout) => [chaveLayout(layout), pendenciaLayout(registro, layout)] as const)
             .filter(([, pendencia]) => Object.keys(pendencia).length)
         ),
+        fluxo: registro.fluxo,
+        enviadoPara: registro.enviadoPara,
       });
 
   return lista_linha;
+}
+
+/** Uma linha da tabela com os valores de agora, ou `null` se o registro não existe mais. Sem as pendências. */
+export async function carregarRegistro(entidadeId: bigint, registroId: bigint, lista_campo: CampoEntidade[]): Promise<RegistroTabela | null> {
+  const [registro] = await montarLinha([registroId], lista_campo, [], await listarFluxoEntidade(entidadeId));
+
+  return registro ?? null;
 }
 
 /** Nomes dos registros escolhidos nos filtros "é um de", para exibir na tela (por ID). */

@@ -4,6 +4,7 @@ import type { Prisma } from '@/../prisma/prisma/client';
 import type { EstadoAcao } from '@/app/actions/areas';
 import { acessoEntidade, papelArea } from '@/lib/acesso';
 import { verificarSessao } from '@/lib/dal';
+import { aoRenomearOpcao, bloqueioFluxo, conferirEstrutura } from '@/lib/fluxos';
 import { apagarIndice, type CampoIndexavel, refazerIndice } from '@/lib/indices';
 import {
   conflitoConcorrencia,
@@ -55,6 +56,13 @@ function configuracaoCampo({ tipo, formato, lista_opcao }: ConfiguracaoInformada
   );
 
   return JSON.stringify({ rotuloPorOpcao });
+}
+
+/** O texto de alguma opção que continua na lista mudou? */
+function renomeouOpcao(antes: string | null, depois: string | null) {
+  const rotuloNovo = lerFormato(depois).rotuloPorOpcao;
+
+  return Object.entries(lerFormato(antes).rotuloPorOpcao).some(([chave, rotulo]) => Object.hasOwn(rotuloNovo, chave) && rotuloNovo[chave] !== rotulo);
 }
 
 /** Unicidade e índice, descartados nos tipos que não os aceitam. */
@@ -176,6 +184,7 @@ async function incluirCampoFormulario(tx: Prisma.TransactionClient, entidadeId: 
  * - Renomear ou reordenar opções é livre: os registros guardam a chave da opção. Uma opção em uso não é removida.
  * - Mudar "único" ou "indexado" refaz os índices do campo. Um campo com valores repetidos não vira único.
  * - Campo que passa a ser obrigatório entra nos formulários que ainda não o têm.
+ * - Um campo usado por um fluxo não pode ser excluído, mudar de tipo nem perder a opção que o fluxo usa.
  *
  * Tudo numa transação com a entidade travada em modo exclusivo: nenhuma gravação de
  * registro acontece no meio da mudança.
@@ -226,6 +235,24 @@ export async function editarEntidade(entidadeIdTexto: unknown, dados: unknown): 
       const lista_destino = await validarDestino(lista_campo, usuario.id, tx);
 
       if (!lista_destino) throw new ErroIntegridade('Uma das entidades relacionadas não existe ou não pertence a você.');
+
+      /** Como cada campo fica, na ordem de `lista_campo`. Montado uma vez só: as opções novas ganham a chave aqui. */
+      const lista_definicao = lista_campo.map((campo, ordem) => ({
+        nome: campo.nome,
+        tipo: campo.tipo,
+        obrigatorio: campo.obrigatorio,
+        ...indiceCampo(campo),
+        configuracao: configuracaoCampo(campo, campo.id ? lerFormato(visivelPorId.get(campo.id)!.configuracao).rotuloPorOpcao : {}),
+        Entidade_destino_id: lista_destino[ordem],
+        ordem,
+      }));
+      const definicaoPorId = new Map(lista_campo.flatMap((campo, i) => (campo.id ? [[campo.id, lista_definicao[i]] as const] : [])));
+
+      await conferirEstrutura(
+        tx,
+        entidadeId,
+        new Map(lista_campo_atual.map((atual) => [atual.chave, { atual, novo: definicaoPorId.get(atual.id.toString()) ?? null }]))
+      );
 
       // Mudanças que exigem campo sem valores.
       const mudaTipo = (i: number) => !tipoCompativel(visivelPorId.get(lista_campo[i].id!)!.tipo as TipoCampo, lista_campo[i].tipo);
@@ -287,17 +314,10 @@ export async function editarEntidade(entidadeIdTexto: unknown, dados: unknown): 
 
       const lista_id_obrigatorio: bigint[] = [];
       const lista_campo_reindexar: CampoIndexavel[] = [];
+      const lista_chave_renomeada: string[] = [];
 
       for (const [ordem, campo] of lista_campo.entries()) {
-        const definicao = {
-          nome: campo.nome,
-          tipo: campo.tipo,
-          obrigatorio: campo.obrigatorio,
-          ...indiceCampo(campo),
-          configuracao: configuracaoCampo(campo, campo.id ? lerFormato(visivelPorId.get(campo.id)!.configuracao).rotuloPorOpcao : {}),
-          Entidade_destino_id: lista_destino[ordem],
-          ordem,
-        };
+        const definicao = lista_definicao[ordem];
 
         if (campo.id) {
           const atual = visivelPorId.get(campo.id)!;
@@ -307,6 +327,7 @@ export async function editarEntidade(entidadeIdTexto: unknown, dados: unknown): 
           if (campo.obrigatorio && !atual.obrigatorio) lista_id_obrigatorio.push(atual.id);
           if (definicao.unico !== atual.unico || definicao.indexado !== atual.indexado)
             lista_campo_reindexar.push({ ...definicao, id: atual.id, chave: atual.chave });
+          if (campo.tipo === 'opcao' && renomeouOpcao(atual.configuracao, definicao.configuracao)) lista_chave_renomeada.push(atual.chave);
         } else {
           const criado = await tx.campo_entidade.create({ data: { ...definicao, Entidade_id: entidadeId, chave: randomUUID() }, select: { id: true } });
 
@@ -319,6 +340,7 @@ export async function editarEntidade(entidadeIdTexto: unknown, dados: unknown): 
       if (lista_id_obrigatorio.length) await incluirCampoFormulario(tx, entidadeId, lista_id_obrigatorio);
 
       await tx.entidade.update({ where: { id: entidadeId }, data: { nome, descricao } });
+      await aoRenomearOpcao(tx, entidadeId, lista_chave_renomeada);
     }, TEMPO_LIMITE);
   } catch (erro) {
     if (erro instanceof ErroIntegridade) return { erro: erro.message };
@@ -337,6 +359,7 @@ export async function editarEntidade(entidadeIdTexto: unknown, dados: unknown): 
  *
  * - Recusada enquanto registros de OUTRAS entidades apontarem para registros dela
  *   (todos os vínculos contam, inclusive de campos ocultos).
+ * - Recusada enquanto um fluxo passar por ela, ou usar um campo de outra entidade que aponta para ela.
  * - Sem vínculos, os campos de outras entidades que apontam para ela ficam ocultos e sem
  *   destino: ninguém fica apontando para uma entidade que não existe.
  * - As chaves estrangeiras RESTRICT garantem a regra mesmo com gravações simultâneas.
@@ -361,7 +384,15 @@ export async function excluirEntidade(entidadeIdTexto: unknown): Promise<EstadoA
 
       if (lista_referencia.length) throw new ErroIntegridade(bloqueio(descreverReferencia(lista_referencia)));
 
-      const lista_id_referencia = (await listarCampoReferencia(tx, entidadeId)).map((campo) => campo.id);
+      const motivoFluxo = await bloqueioFluxo(tx, entidadeId);
+
+      if (motivoFluxo) throw new ErroIntegridade(motivoFluxo);
+
+      const lista_campo_referencia = await listarCampoReferencia(tx, entidadeId);
+      const lista_id_referencia = lista_campo_referencia.map((campo) => campo.id);
+
+      for (const [id, lista_campo] of Map.groupBy(lista_campo_referencia, (campo) => campo.Entidade_id))
+        await conferirEstrutura(tx, id, new Map(lista_campo.map((atual) => [atual.chave, { atual, novo: null }])));
 
       if (lista_id_referencia.length) {
         await tx.campo_entidade.updateMany({ where: { id: { in: lista_id_referencia }, excluido_em: null }, data: { excluido_em: new Date() } });

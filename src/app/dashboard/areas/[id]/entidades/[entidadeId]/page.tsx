@@ -8,6 +8,7 @@ import { acessoEntidade, filtrarCampo, podeEditarRegistro } from '@/lib/acesso';
 import { carregarLote, contarPendencia, listarRegraFormatacao, rotularFiltro } from '@/lib/consulta-registros';
 import { exigirSessao } from '@/lib/dal';
 import { agora } from '@/lib/datas';
+import { listarFluxoEntidade } from '@/lib/fluxos';
 import { prisma } from '@/lib/prisma';
 import { listarCampo, listarLayout } from '@/lib/registros';
 import { parseId } from '@/lib/schemas/comum';
@@ -45,7 +46,8 @@ export default async function Page({ params, searchParams }: Props) {
 
   const busca = await searchParams;
   const podeEditar = podeEditarRegistro(papel);
-  const lista_campo = filtrarCampo(acesso, await listarCampo(entidadeId));
+  const [lista_campo_entidade, fluxo] = await Promise.all([listarCampo(entidadeId), listarFluxoEntidade(entidadeId)]);
+  const lista_campo = filtrarCampo(acesso, lista_campo_entidade);
   const lista_coluna = lista_campo.map((campo) => ({ chave: campo.chave, nome: campo.nome, tipo: campo.tipo, formato: campo.formato }));
   // Quem só lê também recebe os layouts: a tabela usa os rótulos do formulário.
   const lista_layout = (await listarLayout(entidadeId, lista_campo)).filter((layout) =>
@@ -60,16 +62,17 @@ export default async function Page({ params, searchParams }: Props) {
   const opcaoConsulta = { lote: Number.parseInt(parametro(busca.lote) ?? '1', 10) || 1, tudo: parametro(busca.tudo) === '1' };
 
   const [consulta, rotuloPorId, lista_regra_entidade, totalEntidade, totalPendenciaPorLayout] = await Promise.all([
-    carregarLote(entidadeId, lista_campo, filtro, podeEditar ? lista_layout : [], opcaoConsulta),
+    carregarLote(entidadeId, lista_campo, filtro, podeEditar ? lista_layout : [], fluxo, opcaoConsulta),
     rotularFiltro(filtro, lista_campo),
     listarRegraFormatacao(entidadeId),
     prisma.registro.count({ where: { Entidade_id: entidadeId } }),
-    podeEditar ? contarPendencia(entidadeId, lista_campo, lista_layout) : null,
+    podeEditar ? contarPendencia(entidadeId, lista_campo, lista_layout, fluxo) : null,
   ]);
 
   const dono = papel === 'dono';
   const lista_chave = new Set(lista_coluna.map((coluna) => coluna.chave));
   const lista_regra = lista_regra_entidade.filter((regra) => lista_chave.has(regra.chave));
+  const lista_entrada = fluxo.lista_entrada.map((entrada) => ({ ...entrada, lista_chave: entrada.lista_chave.filter((chave) => lista_chave.has(chave)) }));
 
   return (
     <>
@@ -121,6 +124,7 @@ export default async function Page({ params, searchParams }: Props) {
           rotuloPorId={rotuloPorId}
           lista_regra={lista_regra}
           totalPendenciaPorLayout={totalPendenciaPorLayout}
+          fluxo={{ ...fluxo, lista_entrada }}
           momento={agora()}
         />
       </div>

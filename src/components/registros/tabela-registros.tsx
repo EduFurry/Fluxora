@@ -1,5 +1,6 @@
 'use client';
 
+import { enviarRegistro } from '@/app/actions/fluxos';
 import { excluirListaRegistro } from '@/app/actions/registros';
 import { CabecalhoColuna, EscolhaColunas } from '@/components/registros/cabecalho-coluna';
 import { formatarCelula, valorCelula, valorResumo } from '@/components/registros/celulas';
@@ -7,7 +8,7 @@ import { ehListaChave, ehOrdem, LISTA_COLUNA_FIXA, ordenarRegistro, type ChaveFi
 import { Escolha } from '@/components/registros/escolha';
 import { ExportarRegistros } from '@/components/registros/exportar-registros';
 import { IconeProblemas } from '@/components/registros/icone-problemas';
-import type { ColunaTabela, RegistroTabela } from '@/components/registros/tipos';
+import type { ColunaTabela, FluxoEntidade, RegistroTabela } from '@/components/registros/tipos';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
@@ -38,6 +39,7 @@ import {
   ChevronsRightIcon,
   DownloadIcon,
   LoaderCircle,
+  SendIcon,
   Trash2Icon,
   XIcon,
 } from 'lucide-react';
@@ -69,7 +71,10 @@ type Props = {
   /** Filtro aplicado aqui, sobre os registros carregados (`null` = nenhum). */
   filtroTela: FiltroTela | null;
   totalFiltrado: number;
-  podeExcluir: boolean;
+  /** Pode alterar os registros: excluir e enviar vários de uma vez. */
+  podeEditar: boolean;
+  /** Fluxos que saem da entidade: para onde os registros podem ser enviados. */
+  lista_saida: FluxoEntidade['lista_saida'];
   /** Depois de uma exclusão em massa (ex.: sair do modo de edição). */
   aoExcluirEmMassa: () => void;
 };
@@ -78,10 +83,13 @@ type Props = {
 type Marcacao = { tipo: 'banco' } | { tipo: 'ids'; lista_id: Set<string> };
 
 const CELULA_FIXA: Record<ChaveFixa, { classe: string; ler: (registro: RegistroTabela) => string }> = {
+  enviado_para: { classe: 'max-w-48 truncate', ler: (registro) => registro.enviadoPara || '—' },
   criado_em: { classe: 'text-right tabular-nums', ler: (registro) => registro.criadoEm },
   atualizado_em: { classe: 'text-right tabular-nums', ler: (registro) => registro.atualizadoEm },
   atualizado_por: { classe: 'max-w-48 truncate', ler: (registro) => registro.atualizadoPor },
 };
+
+const contarRegistro = (total: number) => `${total.toLocaleString('pt-BR')} ${total === 1 ? 'registro' : 'registros'}`;
 
 const NENHUM: Marcacao = { tipo: 'ids', lista_id: new Set() };
 
@@ -102,7 +110,8 @@ export function TabelaRegistros({
   filtro,
   filtroTela,
   totalFiltrado,
-  podeExcluir,
+  podeEditar,
+  lista_saida,
   aoExcluirEmMassa,
 }: Props) {
   const [linhaPorPagina, setLinhaPorPagina] = usePreferencia('fluxora:linhas-por-pagina', LINHA_POR_PAGINA_PADRAO, ehLinhaPorPagina);
@@ -119,7 +128,8 @@ export function TabelaRegistros({
     // As que sobravam podem ter sido excluídas da entidade: melhor mostrar tudo que uma tabela sem dados.
     return lista_visivel.length ? lista_visivel : lista_coluna_total;
   }, [lista_coluna_total, lista_oculta]);
-  const lista_coluna_fixa = LISTA_COLUNA_FIXA.filter((coluna) => !lista_oculta.includes(coluna.chave));
+  const lista_coluna_fixa_total = LISTA_COLUNA_FIXA.filter((coluna) => coluna.chave !== 'enviado_para' || lista_saida.length > 0);
+  const lista_coluna_fixa = lista_coluna_fixa_total.filter((coluna) => !lista_oculta.includes(coluna.chave));
   const lista_chave_visivel = new Set<string>([...lista_coluna, ...lista_coluna_fixa].map((coluna) => coluna.chave));
   /** Pelo menos um campo da entidade fica na tela. */
   const podeOcultar = (chave: string) => lista_coluna.length > 1 || lista_coluna[0]?.chave !== chave;
@@ -140,7 +150,7 @@ export function TabelaRegistros({
 
   function alternarColuna(chave: string, visivel: boolean) {
     // Parte do que está na tela, e não do que foi guardado, que pode citar campos excluídos.
-    const lista_nova = [...lista_coluna_total, ...LISTA_COLUNA_FIXA]
+    const lista_nova = [...lista_coluna_total, ...lista_coluna_fixa_total]
       .map((coluna) => coluna.chave)
       .filter((item) => (item === chave ? !visivel : !lista_chave_visivel.has(item)));
 
@@ -162,6 +172,8 @@ export function TabelaRegistros({
   /** Seleção congelada no clique em "Exportar" (o diálogo aberto não muda com a tabela). */
   const [exportacao, setExportacao] = useState<{ selecao: Selecao; quantidade: number } | null>(null);
   const [excluindo, startExclusao] = useTransition();
+  const [enviando, startEnvio] = useTransition();
+  const ocupado = excluindo || enviando;
   /** Carregados e não escondidos por um filtro de tela: o que está escondido nunca entra numa ação em massa. */
   const lista_id_carregado = useMemo(
     () => new Set(lista_registro.filter((registro) => !soPagina || atende!(registro)).map((registro) => registro.id)),
@@ -221,11 +233,32 @@ export function TabelaRegistros({
     return { lista_id: lista_id_marcado };
   }
 
+  /** Cria a linha dos registros marcados em outra entidade. Repetir é seguro: quem já tem a sua fica como está. */
+  function enviarMarcado({ id, nome }: FluxoEntidade['lista_saida'][number]) {
+    const selecao = montarSelecao();
+
+    if (!selecao) return;
+
+    startEnvio(async () => {
+      const resultado = await enviarRegistro(id, selecao);
+
+      if ('erro' in resultado) return void toast.error(resultado.erro);
+
+      const { totalEnviado, totalExistente } = resultado;
+      const existente = totalExistente ? ` ${contarRegistro(totalExistente)} já ${totalExistente === 1 ? 'estava' : 'estavam'} lá.` : '';
+
+      if (totalEnviado) toast.success(`${contarRegistro(totalEnviado)} ${totalEnviado === 1 ? 'enviado' : 'enviados'} para ${nome}.${existente}`);
+      else toast.info(`Nada a enviar.${existente}`);
+
+      setMarcacao(NENHUM);
+    });
+  }
+
   function excluirMarcado() {
     const selecao = montarSelecao();
-    const texto = `${quantidade.toLocaleString('pt-BR')} ${quantidade === 1 ? 'registro' : 'registros'}`;
+    const aviso = lista_saida.length ? ` As linhas criadas a partir deles em ${lista_saida.map((fluxo) => fluxo.nome).join(', ')} saem junto.` : '';
 
-    if (!selecao || !window.confirm(`Excluir ${texto}? Esta ação não pode ser desfeita.`)) return;
+    if (!selecao || !window.confirm(`Excluir ${contarRegistro(quantidade)}?${aviso} Esta ação não pode ser desfeita.`)) return;
 
     startExclusao(async () => {
       const resultado = await excluirListaRegistro(entidadeId, selecao);
@@ -312,7 +345,7 @@ export function TabelaRegistros({
           <span className="font-medium">
             {marcacao.tipo === 'banco'
               ? `Todos os ${quantidade.toLocaleString('pt-BR')} registros que atendem aos filtros`
-              : `${quantidade.toLocaleString('pt-BR')} ${quantidade === 1 ? 'registro selecionado' : 'registros selecionados'}`}
+              : `${contarRegistro(quantidade)} ${quantidade === 1 ? 'selecionado' : 'selecionados'}`}
           </span>
           {marcacao.tipo !== 'banco' && loteMarcado && podeMarcarBanco && (
             <Button variant="link" size="sm" className="h-auto px-0" onClick={() => setMarcacao({ tipo: 'banco' })}>
@@ -328,17 +361,24 @@ export function TabelaRegistros({
 
                 if (selecao) setExportacao({ selecao, quantidade });
               }}
-              disabled={excluindo}>
+              disabled={ocupado}>
               <DownloadIcon />
               Exportar
             </Button>
-            {podeExcluir && (
-              <Button size="sm" variant="outline" className="text-destructive" onClick={excluirMarcado} disabled={excluindo}>
+            {podeEditar &&
+              lista_saida.map((fluxo) => (
+                <Button key={fluxo.id} size="sm" variant="outline" onClick={() => enviarMarcado(fluxo)} disabled={ocupado}>
+                  {enviando ? <LoaderCircle className="animate-spin" /> : <SendIcon />}
+                  Enviar para {fluxo.nome}
+                </Button>
+              ))}
+            {podeEditar && (
+              <Button size="sm" variant="outline" className="text-destructive" onClick={excluirMarcado} disabled={ocupado}>
                 {excluindo ? <LoaderCircle className="animate-spin" /> : <Trash2Icon />}
                 Excluir
               </Button>
             )}
-            <Button size="sm" variant="ghost" onClick={() => setMarcacao(NENHUM)} disabled={excluindo}>
+            <Button size="sm" variant="ghost" onClick={() => setMarcacao(NENHUM)} disabled={ocupado}>
               <XIcon />
               Limpar seleção
             </Button>
@@ -348,10 +388,11 @@ export function TabelaRegistros({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-muted-foreground min-w-0 flex-1 text-xs">
           Clique no nome de uma coluna para ordenar os registros carregados.
-          {aoSelecionar && ' Clique em uma linha para editar o registro. Use as caixas da coluna # para exportar ou excluir vários.'}
+          {aoSelecionar &&
+            ` Clique em uma linha para editar o registro. Use as caixas da coluna # para exportar${lista_saida.length ? ', enviar' : ''} ou excluir vários.`}
         </p>
         <EscolhaColunas
-          lista_coluna={[...lista_coluna_total, ...LISTA_COLUNA_FIXA].map(({ chave, nome }) => ({
+          lista_coluna={[...lista_coluna_total, ...lista_coluna_fixa_total].map(({ chave, nome }) => ({
             chave,
             nome,
             visivel: lista_chave_visivel.has(chave),

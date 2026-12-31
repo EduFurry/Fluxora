@@ -125,7 +125,8 @@ function normalizarValor(bruto: string, operador: OperadorRegra, { tipo, formato
   return bruto;
 }
 
-function normalizarPadrao(bruto: string, { tipo, formato }: Pick<DefinicaoCampo, 'tipo' | 'formato'>): string | null {
+/** Valor padrão digitado → como é guardado; `null` se não vale para o tipo do campo. */
+export function normalizarPadrao(bruto: string, { tipo, formato }: Pick<DefinicaoCampo, 'tipo' | 'formato'>): string | null {
   if (ehNumerico(tipo)) return lerNumero(bruto, tipo)?.toString() ?? null;
 
   switch (tipo) {
@@ -218,13 +219,20 @@ export function regraParaTela(regra: RegraValor, campo: Pick<DefinicaoCampo, 'ti
 /** Valor padrão guardado → como se edita no construtor (números com vírgula; `hoje+N` e `agora` continuam assim). */
 export const padraoParaTela = (tipo: TipoCampo, padrao: string | null) => (padrao && ehNumerico(tipo) ? numeroParaTela(padrao) : (padrao ?? ''));
 
-/** Valor padrão no formato do input. `momento` é o "agora" local (`AAAA-MM-DDTHH:MM`). */
-export function padraoParaEntrada(tipo: TipoCampo, padrao: string | null, momento: string): string {
-  if (!padrao) return '';
-  if (ehNumerico(tipo)) return numeroParaTela(padrao);
+/** Valor padrão guardado → valor do registro (`null` = vazio). `momento` é o "agora" local (`AAAA-MM-DDTHH:MM`). */
+export function resolverPadrao(tipo: TipoCampo, padrao: string | null, momento: string): string | number | null {
+  if (!padrao) return null;
+  if (ehNumerico(tipo)) return Number(padrao);
   if (tipo === 'data') return resolverData(padrao, momento.slice(0, 10));
 
   return tipo === 'data_hora' && padrao === 'agora' ? momento : padrao;
+}
+
+/** Valor padrão no formato do input. */
+export function padraoParaEntrada(tipo: TipoCampo, padrao: string | null, momento: string): string {
+  const valor = resolverPadrao(tipo, padrao, momento);
+
+  return typeof valor === 'number' ? numeroParaTela(valor) : (valor ?? '');
 }
 
 /** Valor padrão em palavras, para a prévia do construtor. */

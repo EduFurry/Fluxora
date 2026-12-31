@@ -1,9 +1,11 @@
 import 'server-only';
 
+import type { FluxoEntidade } from '@/components/registros/tipos';
 import { lerRegistroCompleto, type RegistroCompleto } from '@/lib/consulta-registros';
 import { hoje, horaLocalComoUtc } from '@/lib/datas';
 import { casasCampo, formatarValor } from '@/lib/formatos';
 import { formatarDataHora } from '@/lib/helpers';
+import { prisma } from '@/lib/prisma';
 import type { CampoEntidade } from '@/lib/registros';
 import { ehData, ehNumerico, SIMBOLO_MOEDA, type FormatoCampo, type TipoCampo } from '@/lib/schemas/entidades';
 import { COR_EXCEL, regraCelula, type RegraFormatacao } from '@/lib/schemas/formatacao';
@@ -14,7 +16,8 @@ import { PassThrough, Readable } from 'node:stream';
 /**
  * Exportação dos registros selecionados em JSON, CSV ou Excel. Os arquivos são escritos aos
  * poucos (em fluxo), pedaço a pedaço do banco: exportar muitos registros não carrega tudo na
- * memória. As colunas seguem a tabela: ID, campos (com os rótulos do formulário), datas e última pessoa que alterou.
+ * memória. As colunas seguem a tabela: ID, campos (com os rótulos do formulário), para onde o
+ * registro foi enviado (se algum fluxo sai da entidade), datas e última pessoa que alterou.
  */
 
 export type ColunaExportada = { chave: string; nome: string; tipo: TipoCampo; formato: FormatoCampo };
@@ -27,11 +30,22 @@ type Opcao = {
   lista_campo: CampoEntidade[];
   lista_id: bigint[];
   lista_regra: RegraFormatacao[];
+  fluxo: FluxoEntidade;
 };
 
+const CABECALHO_ENVIO = 'Enviado para';
 const CABECALHO_CADASTRO = 'Cadastrado em';
 const CABECALHO_ATUALIZACAO = 'Atualizado em';
 const CABECALHO_AUTOR = 'Atualizado por';
+
+const listarCabecalho = ({ lista_coluna, fluxo }: Opcao) => [
+  'ID',
+  ...lista_coluna.map((coluna) => coluna.nome),
+  ...(fluxo.lista_saida.length ? [CABECALHO_ENVIO] : []),
+  CABECALHO_CADASTRO,
+  CABECALHO_ATUALIZACAO,
+  CABECALHO_AUTOR,
+];
 
 const vazio = (valor: unknown) => valor === null || valor === undefined || valor === '';
 
@@ -94,7 +108,8 @@ const semFormula = (texto: string) => texto.replace(/^[=+\-@\t\r]/, "'$&").repla
  * vírgula decimal, como o Excel em português espera. Moeda sai só com o número (sem símbolo, para
  * a planilha somar) e percentual com "%". Textos passam por `semFormula`.
  */
-async function* csv({ divisor, lista_coluna, lista_campo, lista_id }: Opcao) {
+async function* csv(opcao: Opcao) {
+  const { divisor, lista_coluna, lista_campo, lista_id, fluxo } = opcao;
   const virgulaDecimal = divisor !== ',';
   const celula = (texto: string) => (/["\r\n]/.test(texto) || texto.includes(divisor) ? `"${texto.replace(/"/g, '""')}"` : texto);
   const texto = (valor: string) => celula(semFormula(valor));
@@ -112,19 +127,16 @@ async function* csv({ divisor, lista_coluna, lista_campo, lista_id }: Opcao) {
     }
   }
 
-  yield (
-    '\uFEFF' +
-    ['ID', ...lista_coluna.map((coluna) => coluna.nome), CABECALHO_CADASTRO, CABECALHO_ATUALIZACAO, CABECALHO_AUTOR].map(texto).join(divisor) +
-    '\r\n'
-  );
+  yield '\uFEFF' + listarCabecalho(opcao).map(texto).join(divisor) + '\r\n';
 
-  for await (const pedaco of lerRegistroCompleto(lista_id, lista_campo))
+  for await (const pedaco of lerRegistroCompleto(lista_id, lista_campo, prisma, fluxo))
     yield (
       pedaco
         .map((registro) =>
           [
             String(registro.id),
             ...lista_coluna.map((coluna) => formatar(coluna, valorColuna(coluna, registro))),
+            ...(fluxo.lista_saida.length ? [texto(registro.enviadoPara)] : []),
             celula(formatarDataHora(registro.criado_em)),
             celula(formatarDataHora(registro.atualizado_em)),
             texto(registro.atualizado_por),
@@ -137,10 +149,11 @@ async function* csv({ divisor, lista_coluna, lista_campo, lista_id }: Opcao) {
 // ---------------------------------------------------------------- JSON
 
 /** Lista de objetos com os rótulos das colunas; relacionamentos viram `{ id, nome }`. */
-async function* json({ lista_coluna, lista_campo, lista_id }: Opcao) {
+async function* json(opcao: Opcao) {
+  const { lista_coluna, lista_campo, lista_id, fluxo } = opcao;
   // Rótulos repetidos (dois campos com o mesmo rótulo no formulário) ganham um número.
   const usoPorNome = new Map<string, number>();
-  const lista_nome = ['ID', ...lista_coluna.map((coluna) => coluna.nome), CABECALHO_CADASTRO, CABECALHO_ATUALIZACAO, CABECALHO_AUTOR].map((nome) => {
+  const lista_nome = listarCabecalho(opcao).map((nome) => {
     const vezes = (usoPorNome.get(nome) ?? 0) + 1;
 
     usoPorNome.set(nome, vezes);
@@ -151,7 +164,7 @@ async function* json({ lista_coluna, lista_campo, lista_id }: Opcao) {
 
   yield '[';
 
-  for await (const pedaco of lerRegistroCompleto(lista_id, lista_campo))
+  for await (const pedaco of lerRegistroCompleto(lista_id, lista_campo, prisma, fluxo))
     for (const registro of pedaco) {
       const lista_valor = [
         registro.id.toString(),
@@ -165,6 +178,7 @@ async function* json({ lista_coluna, lista_campo, lista_id }: Opcao) {
 
           return relacionado ? { id: relacionado.id, nome: relacionado.rotulo } : null;
         }),
+        ...(fluxo.lista_saida.length ? [registro.enviadoPara || null] : []),
         registro.criado_em.toISOString(),
         registro.atualizado_em.toISOString(),
         registro.atualizado_por,
@@ -204,7 +218,7 @@ function formatoColuna({ tipo, formato }: ColunaExportada): string | undefined {
  * Planilha com tipos de verdade (números, datas) e a formatação condicional da tabela já
  * aplicada nas células (as cores que a pessoa vê na tela, avaliadas no momento da exportação).
  */
-function excel({ nomeEntidade, lista_coluna, lista_campo, lista_id, lista_regra }: Opcao): ReadableStream<Uint8Array> {
+function excel({ nomeEntidade, lista_coluna, lista_campo, lista_id, lista_regra, fluxo }: Opcao): ReadableStream<Uint8Array> {
   const saida = new PassThrough();
   const planilha = new ExcelJS.stream.xlsx.WorkbookWriter({ stream: saida, useStyles: true, useSharedStrings: false });
   const aba = planilha.addWorksheet(nomeAba(nomeEntidade), { views: [{ state: 'frozen', ySplit: 1 }] });
@@ -218,11 +232,12 @@ function excel({ nomeEntidade, lista_coluna, lista_campo, lista_id, lista_regra 
       width: Math.min(50, Math.max(12, coluna.nome.length + 4, coluna.tipo === 'texto_longo' ? 40 : 0)),
       style: formatoColuna(coluna) ? { numFmt: formatoColuna(coluna) } : {},
     })),
+    ...(fluxo.lista_saida.length ? [{ header: CABECALHO_ENVIO, width: 24 }] : []),
     { header: CABECALHO_CADASTRO, width: 18, style: { numFmt: 'dd/mm/yyyy hh:mm' } },
     { header: CABECALHO_ATUALIZACAO, width: 18, style: { numFmt: 'dd/mm/yyyy hh:mm' } },
     { header: CABECALHO_AUTOR, width: 24 },
   ];
-  aba.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: lista_coluna.length + 4 } };
+  aba.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: aba.columns.length } };
 
   const cabecalho = aba.getRow(1);
 
@@ -231,7 +246,7 @@ function excel({ nomeEntidade, lista_coluna, lista_campo, lista_id, lista_regra 
   cabecalho.commit();
 
   async function escrever() {
-    for await (const pedaco of lerRegistroCompleto(lista_id, lista_campo))
+    for await (const pedaco of lerRegistroCompleto(lista_id, lista_campo, prisma, fluxo))
       for (const registro of pedaco) {
         const linha = aba.addRow([
           Number(registro.id),
@@ -247,6 +262,7 @@ function excel({ nomeEntidade, lista_coluna, lista_campo, lista_id, lista_regra 
             // Texto fica como texto: a planilha nunca o interpreta como fórmula.
             return ehNumerico(coluna.tipo) && typeof valor === 'number' ? valor : formatarValor(coluna.tipo, valor, coluna.formato);
           }),
+          ...(fluxo.lista_saida.length ? [registro.enviadoPara || null] : []),
           horaLocalComoUtc(registro.criado_em),
           horaLocalComoUtc(registro.atualizado_em),
           registro.atualizado_por,

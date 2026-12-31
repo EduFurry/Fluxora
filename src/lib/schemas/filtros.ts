@@ -47,7 +47,7 @@ export const MAXIMO_ID_FILTRO = 50;
 
 const ID_REGISTRO = /^[1-9]\d{0,18}$/;
 
-const condicaoSchema = z.object({
+export const condicaoSchema = z.object({
   chave: z.string().max(36),
   op: z.enum(LISTA_OPERADOR_FILTRO),
   valor: z.string().max(255).optional(),

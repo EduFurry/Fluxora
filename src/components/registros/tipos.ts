@@ -42,6 +42,18 @@ export type RegistroTabela = {
   lista_dia: string[];
   /** O que precisa de correção: formulário (`chaveLayout`) → chave do campo → problema. Só formulários com problemas. */
   pendenciaPorLayout: Record<string, Record<string, string>>;
+  /** Fluxo que criou este registro (ID), ou `null` se ele foi cadastrado aqui. */
+  fluxo: string | null;
+  /** Entidades para as quais já foi enviado: "Conferência, Estoque". */
+  enviadoPara: string;
+};
+
+/** Fluxos que passam pela entidade. */
+export type FluxoEntidade = {
+  /** Chegam aqui: `nome` é o da entidade de origem; `lista_chave`, as colunas que só mudam por lá. */
+  lista_entrada: { id: string; nome: string; lista_chave: string[] }[];
+  /** Saem daqui: `nome` é o da entidade de destino. */
+  lista_saida: { id: string; nome: string }[];
 };
 
 /** Lote carregado do banco (a tabela pagina dentro dele) e o tamanho do resultado inteiro. */

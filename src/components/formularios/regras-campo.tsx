@@ -1,12 +1,12 @@
 'use client';
 
 import type { CampoDisponivel, ItemLayout } from '@/components/formularios/construtor-formulario';
+import { EntradaFixa, OperandoData } from '@/components/formularios/entrada-fixa';
 import { EntradaNumero } from '@/components/registros/entrada-numero';
 import { Escolha } from '@/components/registros/escolha';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { agora, hoje } from '@/lib/datas';
 import { ehData, ehNumerico, listarOpcao, type TipoCampo } from '@/lib/schemas/entidades';
 import { ehTamanho, MAXIMO_REGRA_CAMPO, OPERADOR_REGRA_POR_TIPO, type RegraValor, rotuloOperador, totalValorRegra } from '@/lib/schemas/regras';
 import { PlusIcon, XIcon } from 'lucide-react';
@@ -23,54 +23,21 @@ const novaRegra = (tipo: TipoCampo, atributo: string | null): RegraValor => ({
 
 /** Valor padrão do campo ao abrir o formulário para um novo registro. */
 export function ValorPadrao({ campo, item, aoAlterar }: Props) {
-  const alterar = (padrao: string) => aoAlterar({ padrao });
-  const comum = { id: 'prop-padrao', value: item.padrao, onChange: (e: React.ChangeEvent<HTMLInputElement>) => alterar(e.target.value) };
-
-  function entrada() {
-    if (ehNumerico(campo.tipo)) return <EntradaNumero {...comum} tipo={campo.tipo} formato={campo.formato} placeholder="Sem valor padrão" />;
-
-    switch (campo.tipo) {
-      case 'data':
-        return <OperandoData valor={item.padrao} aoAlterar={alterar} rotulo="Valor padrão" opcional />;
-      case 'data_hora':
-        return (
-          <div className="grid gap-1.5">
-            <Escolha
-              lista_item={[
-                { valor: 'nenhum', rotulo: 'Sem valor padrão' },
-                { valor: 'agora', rotulo: 'Momento do preenchimento' },
-                { valor: 'fixa', rotulo: 'Data e hora fixas' },
-              ]}
-              valor={!item.padrao ? 'nenhum' : item.padrao === 'agora' ? 'agora' : 'fixa'}
-              aoEscolher={(modo) => alterar(modo === 'nenhum' ? '' : modo === 'agora' ? 'agora' : agora())}
-              rotulo="Valor padrão"
-              className="w-full"
-            />
-            {item.padrao && item.padrao !== 'agora' && <Input {...comum} type="datetime-local" aria-label="Data e hora do valor padrão" />}
-          </div>
-        );
-      case 'opcao':
-        return (
-          <Escolha
-            lista_item={[{ valor: 'nenhum', rotulo: 'Sem valor padrão' }, ...listarOpcao(campo.formato)]}
-            valor={item.padrao || 'nenhum'}
-            aoEscolher={(opcao) => alterar(opcao === 'nenhum' ? '' : opcao)}
-            rotulo="Valor padrão"
-            className="w-full"
-          />
-        );
-      default:
-        return <Input {...comum} placeholder="Sem valor padrão" maxLength={campo.tipo === 'texto' ? 255 : 500} />;
-    }
-  }
-
   // Um objeto fixo poderia ser excluído ou deixar de cumprir as regras: não há valor padrão.
   if (campo.tipo === 'relacionamento') return null;
 
   return (
     <div className="grid gap-2">
       <Label htmlFor="prop-padrao">Valor padrão</Label>
-      {entrada()}
+      <EntradaFixa
+        id="prop-padrao"
+        coluna={campo}
+        valor={item.padrao}
+        aoAlterar={(padrao) => aoAlterar({ padrao })}
+        rotulo="Valor padrão"
+        vazio="Sem valor padrão"
+        agora="Momento do preenchimento"
+      />
     </div>
   );
 }
@@ -185,44 +152,6 @@ export function RegrasCampo({ campo, item, aoAlterar }: Props) {
           Adicionar regra
         </Button>
       )}
-    </div>
-  );
-}
-
-/** Data fixa ou contada a partir de hoje (`hoje`, `hoje+2`, `hoje-30`). */
-function OperandoData({ valor, aoAlterar, rotulo, opcional }: { valor: string; aoAlterar: (valor: string) => void; rotulo: string; opcional?: boolean }) {
-  const modo =
-    opcional && !valor ? 'nenhum' : valor === 'hoje' ? 'hoje' : valor.startsWith('hoje+') ? 'depois' : valor.startsWith('hoje-') ? 'antes' : ('fixa' as const);
-  const dias = valor.slice('hoje+'.length);
-
-  return (
-    <div className="grid gap-1.5">
-      <Escolha
-        lista_item={[
-          ...(opcional ? [{ valor: 'nenhum' as const, rotulo: 'Sem valor padrão' }] : []),
-          { valor: 'hoje', rotulo: 'Hoje' },
-          { valor: 'depois', rotulo: 'Dias depois de hoje' },
-          { valor: 'antes', rotulo: 'Dias antes de hoje' },
-          { valor: 'fixa', rotulo: 'Data fixa' },
-        ]}
-        valor={modo}
-        aoEscolher={(novo) => aoAlterar({ nenhum: '', hoje: 'hoje', depois: 'hoje+1', antes: 'hoje-1', fixa: hoje() }[novo])}
-        rotulo={rotulo}
-        className="w-full"
-      />
-      {(modo === 'depois' || modo === 'antes') && (
-        <label className="text-muted-foreground flex items-center gap-2 text-xs">
-          <Input
-            inputMode="numeric"
-            value={dias}
-            onChange={(e) => aoAlterar(`hoje${modo === 'depois' ? '+' : '-'}${e.target.value.replace(/\D/g, '').slice(0, 4)}`)}
-            aria-label="Quantidade de dias"
-            className="h-7 w-20"
-          />
-          {dias === '1' ? 'dia' : 'dias'} {modo === 'depois' ? 'depois' : 'antes'} de hoje
-        </label>
-      )}
-      {modo === 'fixa' && <Input type="date" value={valor} onChange={(e) => aoAlterar(e.target.value)} aria-label={rotulo} className="h-7" />}
     </div>
   );
 }

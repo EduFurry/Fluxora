@@ -18,17 +18,20 @@ export type EscopoFiltro = (typeof LISTA_ESCOPO)[number];
 /** Filtro aplicado só na tela: não muda o que foi trazido do banco. */
 export type FiltroTela = { escopo: Exclude<EscopoFiltro, 'banco'>; filtro: Filtro };
 
-type Teste = (registro: RegistroTabela) => boolean;
+/** O que as condições leem de um registro. */
+export type RegistroTeste = { valorPorChave: Record<string, unknown>; relacionamentoPorChave: Record<string, { id: string }> };
+
+type Teste<R = RegistroTabela> = (registro: R) => boolean;
 
 const vazio = (valor: unknown) => valor === null || valor === undefined || valor === '';
 
 /** Valor preenchido entre os limites (inclusive); limites ao contrário valem como o intervalo certo. */
 function entre<T extends number | string>(
-  ler: (registro: RegistroTabela) => unknown,
+  ler: (registro: RegistroTeste) => unknown,
   de: T | null,
   ate: T | null,
   fim: (limite: T) => T = (limite) => limite
-): Teste {
+): Teste<RegistroTeste> {
   const [inicio, ultimo] = de !== null && ate !== null && de > ate ? [ate, de] : [de, ate];
   const limite = ultimo === null ? null : fim(ultimo as T);
 
@@ -55,14 +58,14 @@ function testePeriodo({ coluna, de, ate }: PeriodoFiltro): Teste {
   };
 }
 
-function testeCondicao(condicao: CondicaoFiltro, { chave, tipo }: ColunaTabela): Teste {
+function testeCondicao(condicao: CondicaoFiltro, { chave, tipo }: ColunaTabela): Teste<RegistroTeste> {
   /** O ID do registro escolhido, nos objetos. */
-  const ler = (registro: RegistroTabela) => (tipo === 'relacionamento' ? registro.relacionamentoPorChave[chave]?.id : registro.valorPorChave[chave]);
+  const ler = (registro: RegistroTeste) => (tipo === 'relacionamento' ? registro.relacionamentoPorChave[chave]?.id : registro.valorPorChave[chave]);
   const texto = (condicao.valor ?? '').trim();
   const texto2 = (condicao.valor2 ?? '').trim();
   const alvo = comparavel(texto);
   const lista_id = new Set<unknown>(condicao.ids);
-  const lerTexto = (registro: RegistroTabela) => comparavel(String(ler(registro) ?? ''));
+  const lerTexto = (registro: RegistroTeste) => comparavel(String(ler(registro) ?? ''));
 
   switch (condicao.op) {
     case 'vazio':
@@ -87,16 +90,21 @@ function testeCondicao(condicao: CondicaoFiltro, { chave, tipo }: ColunaTabela):
   }
 }
 
-/** Monta o teste de um filtro. As pendências ficam de fora: já vêm resolvidas nos registros carregados. */
-export function montarTeste(filtro: Filtro, lista_coluna: ColunaTabela[]): Teste {
+/** Teste de quem cumpre todas as condições, que já devem ter passado por `sanitizarFiltro`. */
+export function montarTesteCondicao(lista_condicao: CondicaoFiltro[], lista_coluna: ColunaTabela[]): Teste<RegistroTeste> {
   const colunaPorChave = new Map(lista_coluna.map((coluna) => [coluna.chave, coluna]));
-  const { periodo, condicoes } = sanitizarFiltro(filtro, lista_coluna);
-  const lista_teste = [
-    ...(periodo ? [testePeriodo(periodo)] : []),
-    ...condicoes.map((condicao) => testeCondicao(condicao, colunaPorChave.get(condicao.chave)!)),
-  ];
+  const lista_teste = lista_condicao.map((condicao) => testeCondicao(condicao, colunaPorChave.get(condicao.chave)!));
 
   return (registro) => lista_teste.every((teste) => teste(registro));
+}
+
+/** Monta o teste de um filtro. As pendências ficam de fora: já vêm resolvidas nos registros carregados. */
+export function montarTeste(filtro: Filtro, lista_coluna: ColunaTabela[]): Teste {
+  const { periodo, condicoes } = sanitizarFiltro(filtro, lista_coluna);
+  const noPeriodo = periodo && testePeriodo(periodo);
+  const cumpreCondicao = montarTesteCondicao(condicoes, lista_coluna);
+
+  return (registro) => (!noPeriodo || noPeriodo(registro)) && cumpreCondicao(registro);
 }
 
 /** Registros testados para medir a velocidade deste navegador. */

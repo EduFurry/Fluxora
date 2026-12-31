@@ -2,6 +2,7 @@ import { acessoEntidade, filtrarCampo } from '@/lib/acesso';
 import { listarRegraFormatacao, resolverSelecao } from '@/lib/consulta-registros';
 import { verificarSessao } from '@/lib/dal';
 import { type ColunaExportada, exportar, nomeArquivo, TIPO_CONTEUDO } from '@/lib/exportacao';
+import { listarFluxoEntidade } from '@/lib/fluxos';
 import { prisma } from '@/lib/prisma';
 import { listarCampo } from '@/lib/registros';
 import { lerJson } from '@/lib/requisicao';
@@ -61,6 +62,7 @@ export async function POST(request: Request, { params }: Contexto) {
     lista_campo,
     lista_id,
     lista_regra: formato === 'xlsx' ? await listarRegraFormatacao(entidadeId) : [],
+    fluxo: await listarFluxoEntidade(entidadeId),
   });
 
   return new Response(corpoArquivo, {

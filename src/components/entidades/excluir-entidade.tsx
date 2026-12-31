@@ -9,7 +9,7 @@ import { toast } from 'sonner';
 type Props = {
   entidadeId: string;
   nome: string;
-  /** Motivo pelo qual a exclusão está bloqueada (referências de outras entidades), ou `null`. */
+  /** Por que a exclusão está bloqueada e o que fazer antes (referências de outras entidades, fluxos), ou `null`. */
   bloqueio: string | null;
   totalRegistro: number;
   totalFormulario: number;
@@ -41,7 +41,7 @@ export function ExcluirEntidade({ entidadeId, nome, bloqueio, totalRegistro, tot
       <div>
         <h2 className="text-destructive text-base font-semibold">Excluir entidade</h2>
         {bloqueio ? (
-          <p className="text-sm">{bloqueio} Remova esses vínculos antes de excluir.</p>
+          <p className="text-sm">{bloqueio}</p>
         ) : (
           <div className="text-muted-foreground grid gap-1 text-sm">
             <p>

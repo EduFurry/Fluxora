@@ -6,6 +6,7 @@ import type { Banco } from '@/lib/integridade';
 import { prisma } from '@/lib/prisma';
 import { type FormatoCampo, lerFormato, type TipoCampo } from '@/lib/schemas/entidades';
 import { type Largura, TOTAL_COLUNA_GRADE } from '@/lib/schemas/formularios';
+import type { ValorRegistro } from '@/lib/schemas/registros';
 import { type Atributo, lerConfig } from '@/lib/schemas/regras';
 
 export type CampoEntidade = {
@@ -32,6 +33,65 @@ export function lerDados(texto: string): Record<string, unknown> {
   } catch {
     return {};
   }
+}
+
+/** Valores de um registro: `registro.dados` e o registro escolhido em cada objeto, pelo ID do campo. */
+export type Valores = { dados: Record<string, unknown>; destinoPorCampo: Map<bigint, bigint> };
+
+/** O que muda num registro (`null` = fica vazio). O que não aparece aqui continua como está. */
+export type Mudanca = { valorPorChave: Record<string, ValorRegistro>; destinoPorCampo: Map<bigint, bigint | null> };
+
+type Vinculo = { Campo_entidade_id: bigint; Registro_destino_id: bigint };
+
+export const lerValores = (dados: string, lista_vinculo: Vinculo[] = []): Valores => ({
+  dados: lerDados(dados),
+  destinoPorCampo: new Map(lista_vinculo.map((vinculo) => [vinculo.Campo_entidade_id, vinculo.Registro_destino_id])),
+});
+
+/**
+ * Trava o registro até o fim da transação e lê os valores dele: duas alterações ao mesmo tempo não
+ * se sobrescrevem. `dados` vem da própria leitura que trava, que é sempre a versão mais nova.
+ *
+ * @returns `null` se o registro não existe mais.
+ */
+export async function travarRegistro(tx: Prisma.TransactionClient, registroId: bigint): Promise<Valores | null> {
+  const [registro] = await tx.$queryRaw<{ dados: string }[]>`SELECT dados FROM registro WHERE id = ${registroId} FOR UPDATE`;
+
+  if (!registro) return null;
+
+  const lista_vinculo = await tx.registro_relacionamento.findMany({
+    where: { Registro_origem_id: registroId },
+    select: { Campo_entidade_id: true, Registro_destino_id: true },
+  });
+
+  return lerValores(registro.dados, lista_vinculo);
+}
+
+export function aplicarMudanca(valores: Valores, mudanca: Mudanca): Valores {
+  const dados = { ...valores.dados };
+  const destinoPorCampo = new Map(valores.destinoPorCampo);
+
+  for (const [chave, valor] of Object.entries(mudanca.valorPorChave))
+    if (valor === null) delete dados[chave];
+    else dados[chave] = valor;
+
+  for (const [campoId, destinoId] of mudanca.destinoPorCampo)
+    if (destinoId === null) destinoPorCampo.delete(campoId);
+    else destinoPorCampo.set(campoId, destinoId);
+
+  return { dados, destinoPorCampo };
+}
+
+/** Grava os registros escolhidos nos objetos. Só mexe no que mudou: apagar o que não existe travaria gravações vizinhas (deadlock). */
+export async function gravarVinculo(tx: Prisma.TransactionClient, registroId: bigint, anterior: Map<bigint, bigint>, atual: Map<bigint, bigint>) {
+  const lista_id_antigo = [...anterior].flatMap(([campoId, destinoId]) => (atual.get(campoId) === destinoId ? [] : [campoId]));
+  const lista_novo = [...atual].flatMap(([campoId, destinoId]) =>
+    anterior.get(campoId) === destinoId ? [] : [{ Campo_entidade_id: campoId, Registro_origem_id: registroId, Registro_destino_id: destinoId }]
+  );
+
+  if (lista_id_antigo.length)
+    await tx.registro_relacionamento.deleteMany({ where: { Registro_origem_id: registroId, Campo_entidade_id: { in: lista_id_antigo } } });
+  if (lista_novo.length) await tx.registro_relacionamento.createMany({ data: lista_novo });
 }
 
 /** Campos de uma entidade de destino que podem ser usados em regras de objeto. */

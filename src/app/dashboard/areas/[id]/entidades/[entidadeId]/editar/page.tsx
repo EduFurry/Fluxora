@@ -3,6 +3,7 @@ import { ExcluirEntidade } from '@/components/entidades/excluir-entidade';
 import { PageHeader } from '@/components/page-header';
 import { papelArea } from '@/lib/acesso';
 import { exigirSessao } from '@/lib/dal';
+import { bloqueioFluxo } from '@/lib/fluxos';
 import { contarValorCampo, descreverReferencia, listarCampoReferencia, listarReferenciaEntidade } from '@/lib/integridade';
 import { prisma } from '@/lib/prisma';
 import { parseId } from '@/lib/schemas/comum';
@@ -39,10 +40,11 @@ export default async function Page({ params }: Props) {
 
   if (!entidade) notFound();
 
-  const [totalPorCampo, lista_referencia, lista_campo_referencia, lista_entidade] = await Promise.all([
+  const [totalPorCampo, lista_referencia, lista_campo_referencia, motivoFluxo, lista_entidade] = await Promise.all([
     contarValorCampo(prisma, entidadeId),
     listarReferenciaEntidade(prisma, entidadeId),
     listarCampoReferencia(prisma, entidadeId),
+    bloqueioFluxo(prisma, entidadeId),
     // Relacionamentos podem apontar para entidades de qualquer área do mesmo dono.
     prisma.entidade.findMany({
       where: { espaco_trabalho: { Usuario_criador_id: usuario.id } },
@@ -97,7 +99,11 @@ export default async function Page({ params }: Props) {
         <ExcluirEntidade
           entidadeId={entidadeId.toString()}
           nome={entidade.nome}
-          bloqueio={lista_referencia.length ? `${descreverReferencia(lista_referencia)} para registros desta entidade.` : null}
+          bloqueio={
+            lista_referencia.length
+              ? `${descreverReferencia(lista_referencia)} para registros desta entidade. Remova esses vínculos antes de excluir.`
+              : motivoFluxo
+          }
           totalRegistro={entidade._count.lista_registro}
           totalFormulario={entidade._count.lista_formulario}
           lista_campo_ocultado={lista_campo_referencia.filter((campo) => !campo.excluido_em).map((campo) => `${campo.entidade.nome} › ${campo.nome}`)}

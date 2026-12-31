@@ -21,6 +21,10 @@ Cada área de trabalho define as próprias **entidades** (Clientes, Produtos, Ve
 - **Construtor de formulários.** Os campos são arrastados para linhas de uma grade de 12 colunas, com larguras de 1/4, 1/3, 1/2, 2/3, 3/4 ou inteira, e podem ter rótulo próprio.
 - **Registros.** O formulário fica em cima e a tabela paginada embaixo. Clicar numa linha abre o registro para edição. A tabela usa os rótulos e a ordem do formulário.
 - **Ordem e colunas da tabela.** Clicar no nome de uma coluna ordena todos os registros carregados, não só a página. Colunas podem ser ocultadas. As escolhas valem enquanto a aba estiver aberta.
+- **Fluxos entre entidades.** Cada registro de uma entidade vira uma linha em outra, uma para uma. Exemplo: toda venda do varejo e do atacado aparece em Conferência, onde o financeiro marca se foi conferida. O dono escolhe:
+  - **quando criar a linha:** ao cadastrar, quando o registro atender a uma regra ou só quando alguém enviar;
+  - **quais colunas ela traz:** elas acompanham a origem e só mudam por lá;
+  - **o que acontece se o registro mudar:** por exemplo, se o valor mudar, a situação volta para "Não conferida".
 - **Integridade dos dados:**
   - **Identidade do campo:** cada campo tem uma chave UUID imutável. Renomear não afeta os dados.
   - **Excluir um campo** apenas o oculta. Os valores são preservados.
@@ -34,7 +38,7 @@ Cada área de trabalho define as próprias **entidades** (Clientes, Produtos, Ve
 - **Dashboards** montados a partir dos dados das entidades.
 - **WhatsApp** integrado aos fluxos de dados, usando a biblioteca [Baileys](https://github.com/WhiskeySockets/Baileys).
 - **Arquivos com tags**, guardados e organizados para facilitar a pesquisa.
-- **Automações e fluxos de processos** entre entidades.
+- **Trava e chamado nos fluxos.** Um registro já conferido deixa de ser editável e só muda por um chamado, com o motivo.
 - **Recursos de CRM e colaboração.**
 - **Restauração de campos ocultos.**
 
@@ -200,6 +204,7 @@ src/
   lib/
     schemas/         # validações zod
     acesso.ts        # permissões por área, entidade e formulário
+    fluxos.ts        # fluxos: criar as linhas e acompanhar a origem
     integridade.ts   # transações, travas e checagem de referências
     limite-login.ts  # limite de tentativas de login
     session.ts       # sessão e cookie
@@ -217,6 +222,9 @@ src/
   - `registro`, com os valores em JSON indexados pela chave do campo;
   - `registro_relacionamento`, com os vínculos entre registros pelo ID;
   - `registro_indice`, com a cópia indexável dos valores de campos únicos ou indexados.
+- **Fluxos entre entidades:**
+  - `fluxo`, com as duas entidades e a configuração;
+  - `fluxo_registro`, que liga cada registro da origem à linha dele no destino.
 - **Acesso:**
   - `espaco_trabalho`;
   - `membro_espaco`;

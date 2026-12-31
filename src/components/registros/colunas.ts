@@ -5,8 +5,9 @@ import { COLUNA_SISTEMA } from '@/lib/schemas/filtros';
 
 /** Ordem e visibilidade das colunas: escolhas de quem está vendo, aplicadas só aos registros já carregados. */
 
-/** Colunas que todo registro tem, depois dos campos da entidade. */
+/** Colunas que não são campos da entidade, depois deles. "Enviado para" só aparece se algum fluxo sai dela. */
 export const LISTA_COLUNA_FIXA = [
+  { chave: 'enviado_para', nome: 'Enviado para', tipo: 'texto' },
   { chave: 'criado_em', nome: COLUNA_SISTEMA.criado_em, tipo: 'data_hora' },
   { chave: 'atualizado_em', nome: COLUNA_SISTEMA.atualizado_em, tipo: 'data_hora' },
   { chave: 'atualizado_por', nome: 'Atualizado por', tipo: 'texto' },
@@ -55,6 +56,8 @@ function comparar(a: unknown, b: unknown, tipo: TipoCampo) {
 /** Como ler o valor de uma coluna, ou `null` se ela não existe mais. */
 function leitorColuna(chave: string, lista_coluna: ColunaTabela[]): { tipo: TipoCampo; ler: (registro: RegistroTabela) => unknown } | null {
   switch (chave as ChaveFixa) {
+    case 'enviado_para':
+      return { tipo: 'texto', ler: (registro) => registro.enviadoPara };
     case 'criado_em':
       return { tipo: 'data_hora', ler: (registro) => registro.instanteCriacao };
     case 'atualizado_em':

@@ -2,7 +2,7 @@
 
 import { estimarTempoFiltro, type Estimativa } from '@/app/actions/filtros';
 import { Escolha } from '@/components/registros/escolha';
-import { PesquisaRegistros } from '@/components/registros/pesquisa-registros';
+import { LinhaCondicao } from '@/components/registros/linha-condicao';
 import type { ColunaTabela, InfoLote, RegistroTabela } from '@/components/registros/tipos';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -10,7 +10,7 @@ import { Input } from '@/components/ui/input';
 import { formatarDataCurta, hoje, LISTA_PERIODO } from '@/lib/datas';
 import { type EscopoFiltro, estimarTempoTela, type FiltroTela } from '@/lib/filtro-tela';
 import { formatarDuracao } from '@/lib/formatos';
-import { ehData, ehNumerico, listarOpcao } from '@/lib/schemas/entidades';
+import { ehData } from '@/lib/schemas/entidades';
 import {
   COLUNA_SISTEMA,
   condicaoCompleta,
@@ -20,11 +20,9 @@ import {
   filtroPadrao,
   mesmoFiltro,
   OPERADOR_FILTRO_POR_TIPO,
-  type OperadorFiltro,
-  ROTULO_OPERADOR_FILTRO,
 } from '@/lib/schemas/filtros';
 import { cn } from '@/lib/utils_shadcn';
-import { DatabaseIcon, FileTextIcon, FilterIcon, LayersIcon, ListFilterPlusIcon, LoaderCircle, RotateCcwIcon, SearchIcon, XIcon } from 'lucide-react';
+import { DatabaseIcon, FileTextIcon, FilterIcon, LayersIcon, ListFilterPlusIcon, LoaderCircle, RotateCcwIcon, XIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
@@ -401,123 +399,5 @@ export function FiltrosRegistros({
         </div>
       )}
     </form>
-  );
-}
-
-function LinhaCondicao({
-  coluna,
-  condicao,
-  nomePorId,
-  aoAlterar,
-  aoRemover,
-  aoNomear,
-}: {
-  coluna: ColunaTabela;
-  condicao: Condicao;
-  nomePorId: Record<string, string>;
-  aoAlterar: (mudanca: Partial<CondicaoFiltro>) => void;
-  aoRemover: () => void;
-  aoNomear: (nomePorId: Record<string, string>) => void;
-}) {
-  const [pesquisando, setPesquisando] = useState(false);
-  const lista_operador = OPERADOR_FILTRO_POR_TIPO[coluna.tipo];
-  const lista_id = condicao.ids ?? [];
-
-  function entrada(campo: 'valor' | 'valor2', placeholder: string) {
-    const comum = { value: condicao[campo] ?? '', onChange: (e: React.ChangeEvent<HTMLInputElement>) => aoAlterar({ [campo]: e.target.value }) };
-
-    if (ehData(coluna.tipo)) return <Input {...comum} type="date" aria-label={placeholder} className="h-7 w-36" />;
-    if (ehNumerico(coluna.tipo)) return <Input {...comum} inputMode="decimal" placeholder={placeholder} aria-label={placeholder} className="h-7 w-28" />;
-
-    return <Input {...comum} placeholder={placeholder} aria-label={placeholder} className="h-7 w-48" maxLength={255} />;
-  }
-
-  function entradaValor() {
-    switch (condicao.op) {
-      case 'entre':
-        return (
-          <>
-            {entrada('valor', ehData(coluna.tipo) ? 'De' : 'Mínimo')}
-            <span className="text-muted-foreground text-sm">e</span>
-            {entrada('valor2', ehData(coluna.tipo) ? 'Até' : 'Máximo')}
-          </>
-        );
-      case 'igual':
-      case 'contem':
-      case 'nao_contem':
-        return entrada('valor', 'Valor');
-      case 'algum_de':
-      case 'nenhum_de':
-        // Lista de opções: todas à vista, liga e desliga com um clique.
-        if (coluna.tipo === 'opcao')
-          return listarOpcao(coluna.formato).map(({ valor, rotulo }) => {
-            const marcada = lista_id.includes(valor);
-
-            return (
-              <Button
-                key={valor}
-                type="button"
-                size="sm"
-                variant={marcada ? 'default' : 'outline'}
-                aria-pressed={marcada}
-                onClick={() => aoAlterar({ ids: marcada ? lista_id.filter((id) => id !== valor) : [...lista_id, valor] })}
-                className="max-w-56">
-                <span className="truncate">{rotulo}</span>
-              </Button>
-            );
-          });
-
-        return (
-          <>
-            {lista_id.map((id) => (
-              <span key={id} className="bg-muted inline-flex max-w-56 items-center gap-1 rounded-md py-0.5 pr-0.5 pl-2 text-sm">
-                <span className="truncate">{nomePorId[id] ?? `Registro #${id}`}</span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  onClick={() => aoAlterar({ ids: lista_id.filter((item) => item !== id) })}
-                  aria-label="Remover">
-                  <XIcon />
-                </Button>
-              </span>
-            ))}
-            <Button type="button" variant="outline" size="sm" onClick={() => setPesquisando(true)}>
-              <SearchIcon />
-              {lista_id.length ? 'Alterar' : 'Escolher registros'}
-            </Button>
-            <PesquisaRegistros
-              aberto={pesquisando}
-              aoFechar={() => setPesquisando(false)}
-              chave={coluna.chave}
-              titulo={`Filtrar por ${coluna.nome}`}
-              multiplo
-              lista_selecionado={lista_id.map((id) => ({ id, rotulo: nomePorId[id] ?? `Registro #${id}` }))}
-              aoEscolher={(lista_escolhido) => {
-                aoNomear(Object.fromEntries(lista_escolhido.map((item) => [item.id, item.rotulo])));
-                aoAlterar({ ids: lista_escolhido.map((item) => item.id) });
-              }}
-            />
-          </>
-        );
-      default:
-        return null;
-    }
-  }
-
-  return (
-    <li className="flex flex-wrap items-center gap-2">
-      <span className="min-w-24 text-sm font-medium">{coluna.nome}</span>
-      <Escolha
-        lista_item={lista_operador.map((op) => ({ valor: op, rotulo: ROTULO_OPERADOR_FILTRO[op] }))}
-        valor={condicao.op}
-        aoEscolher={(op: OperadorFiltro) => aoAlterar({ op })}
-        rotulo={`Condição do filtro de ${coluna.nome}`}
-      />
-      {entradaValor()}
-      <Button type="button" variant="ghost" size="icon-sm" onClick={aoRemover} aria-label={`Remover filtro de ${coluna.nome}`} className="ml-auto">
-        <XIcon />
-      </Button>
-    </li>
   );
 }

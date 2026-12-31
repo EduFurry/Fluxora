@@ -1,6 +1,7 @@
 'use client';
 
 import { criarRegistro, editarRegistro, excluirRegistro, type ResultadoRegistro } from '@/app/actions/registros';
+import { formatarCelula, valorCelula } from '@/components/registros/celulas';
 import { EntradaNumero } from '@/components/registros/entrada-numero';
 import { FiltrosRegistros } from '@/components/registros/filtros-registros';
 import { FormatacaoColunas } from '@/components/registros/formatacao-colunas';
@@ -10,6 +11,7 @@ import {
   chaveLayout,
   type CampoPreenchimento,
   type ColunaTabela,
+  type FluxoEntidade,
   type InfoLote,
   type LayoutPreenchimento,
   type RegistroTabela,
@@ -34,6 +36,7 @@ import {
   ChevronRightIcon,
   DatabaseIcon,
   LoaderCircle,
+  LockIcon,
   PencilIcon,
   PencilRulerIcon,
   PlusIcon,
@@ -66,6 +69,8 @@ type Props = {
   lista_regra: RegraFormatacao[];
   /** Registros a corrigir em cada formulário (`chaveLayout`); `null` = entidade grande demais para contar. */
   totalPendenciaPorLayout: Record<string, number> | null;
+  /** Fluxos que passam pela entidade: que colunas vêm prontas de outra, e para onde os registros vão. */
+  fluxo: FluxoEntidade;
   /** "Agora" no servidor, para os valores padrão de data coincidirem com o HTML inicial. */
   momento: string;
 };
@@ -87,6 +92,9 @@ function valorRegistro(lista_coluna: ColunaTabela[], registro: RegistroTabela): 
     ])
   );
 }
+
+const rotuloRelacionamento = (registro: RegistroTabela) =>
+  Object.fromEntries(Object.entries(registro.relacionamentoPorChave).map(([chave, relacionado]) => [chave, relacionado.rotulo]));
 
 /** Nome curto de um registro: o primeiro campo de texto preenchido, ou o número. */
 function nomeRegistro(lista_coluna: ColunaTabela[], registro: RegistroTabela) {
@@ -113,6 +121,7 @@ export function TelaRegistros({
   rotuloPorId,
   lista_regra,
   totalPendenciaPorLayout,
+  fluxo,
   momento,
 }: Props) {
   // Sem permissão de edição não há layouts (só a tabela é exibida).
@@ -120,6 +129,8 @@ export function TelaRegistros({
     () => lista_layout.find((layout) => layout.id === layoutInicial)?.id ?? (lista_layout[0] ? chaveLayout(lista_layout[0]) : null)
   );
   const [emEdicao, setEmEdicao] = useState<RegistroTabela | null>(null);
+  /** Fluxo que criou o registro em edição: as colunas dele só mudam na entidade de origem. */
+  const entrada = fluxo.lista_entrada.find((item) => item.id === emEdicao?.fluxo);
   const layout = lista_layout.find((item) => chaveLayout(item) === layoutId) ?? lista_layout[0] ?? null;
   const formularioAtual = layout && chaveLayout(layout);
   const [valorPorChave, setValorPorChave] = useState<EntradaPorChave>(() => valorInicial(lista_coluna, layout, momento));
@@ -231,7 +242,7 @@ export function TelaRegistros({
 
     setEmEdicao(registro);
     setValorPorChave(valorRegistro(lista_coluna, registro));
-    setRotuloPorChave(Object.fromEntries(Object.entries(registro.relacionamentoPorChave).map(([chave, relacionado]) => [chave, relacionado.rotulo])));
+    setRotuloPorChave(rotuloRelacionamento(registro));
     setErroPorChave(problemaRegistro(registro, formularioAtual));
 
     // Com o formulário acima da tabela, rola até ele para mostrar que entrou em edição.
@@ -252,10 +263,22 @@ export function TelaRegistros({
     if (erroPorChave[chave]) setErroPorChave(({ [chave]: _removido, ...restante }) => restante);
   }
 
+  /** O registro mudou enquanto a pessoa editava: o que ela não tinha mexido assume o valor novo; o que digitou fica. */
+  function atualizarEdicao(antigo: RegistroTabela, novo: RegistroTabela) {
+    const valorAntigo = valorRegistro(lista_coluna, antigo);
+    const valorNovo = valorRegistro(lista_coluna, novo);
+    const mexeu = (chave: string) => valorPorChave[chave] !== valorAntigo[chave];
+
+    setEmEdicao(novo);
+    setValorPorChave((atual) => Object.fromEntries(Object.entries(atual).map(([chave, valor]) => [chave, mexeu(chave) ? valor : valorNovo[chave]])));
+    setRotuloPorChave((atual) => ({ ...rotuloRelacionamento(novo), ...Object.fromEntries(Object.entries(atual).filter(([chave]) => mexeu(chave))) }));
+  }
+
   function tratarResultado(resultado: ResultadoRegistro, sucesso: string) {
     if ('erro' in resultado) {
       toast.error(resultado.erro);
       setErroPorChave(resultado.erroPorChave ?? {});
+      if (emEdicao && resultado.registro) atualizarEdicao(emEdicao, resultado.registro);
       return;
     }
 
@@ -270,7 +293,7 @@ export function TelaRegistros({
 
     if (!layout) return;
 
-    const lista_campo = layout.lista_linha.flat();
+    const lista_campo = layout.lista_linha.flat().filter((campo) => !entrada?.lista_chave.includes(campo.chave));
     const valorFormulario = Object.fromEntries(lista_campo.map((campo) => [campo.chave, valorPorChave[campo.chave]]));
     const listarDia = listarDiaEdicao(valorFormulario, emEdicao && valorRegistro(lista_coluna, emEdicao), emEdicao?.lista_dia ?? []);
     const validacao = montarSchemaRegistro(lista_campo, listarDia).safeParse(valorFormulario);
@@ -285,7 +308,9 @@ export function TelaRegistros({
 
     startTransition(async () => {
       const comum = { Formulario_id: layout.id, valorPorChave: valorFormulario };
-      const resultado = registro ? await editarRegistro({ ...comum, Registro_id: registro.id }) : await criarRegistro({ ...comum, Entidade_id: entidadeId });
+      const resultado = registro
+        ? await editarRegistro({ ...comum, Registro_id: registro.id, vistoPorChave: registro.fluxo ? valorRegistro(lista_coluna, registro) : {} })
+        : await criarRegistro({ ...comum, Entidade_id: entidadeId });
 
       tratarResultado(resultado, registro ? 'Alterações salvas.' : 'Registro cadastrado.');
     });
@@ -294,7 +319,14 @@ export function TelaRegistros({
   function excluir() {
     const registro = emEdicao;
 
-    if (!registro || !window.confirm(`Excluir "${nomeRegistro(lista_coluna, registro)}"?`)) return;
+    if (!registro) return;
+
+    const aviso = [
+      registro.enviadoPara && `A linha dele em ${registro.enviadoPara} sai junto.`,
+      entrada && `O registro continua em ${entrada.nome}, sem a linha dele aqui.`,
+    ].filter(Boolean);
+
+    if (!window.confirm([`Excluir "${nomeRegistro(lista_coluna, registro)}"?`, ...aviso].join(' '))) return;
 
     startTransition(async () => tratarResultado(await excluirRegistro(registro.id), 'Registro excluído.'));
   }
@@ -325,6 +357,11 @@ export function TelaRegistros({
                 </h2>
               )}
               {layout.descricao && <p className="text-muted-foreground text-sm">{layout.descricao}</p>}
+              {entrada && (
+                <p className="text-muted-foreground flex items-center gap-1.5 text-sm">
+                  <LockIcon className="size-3.5 shrink-0" />O que vem de {entrada.nome} só muda lá.
+                </p>
+              )}
             </div>
 
             <div className="flex items-center gap-1">
@@ -365,21 +402,25 @@ export function TelaRegistros({
             {layout.lista_linha.map((linha, indice) => (
               // Mesma grade do construtor: o que se monta lá é o que aparece aqui.
               <div key={indice} className="grid grid-cols-1 gap-3 md:grid-cols-12">
-                {linha.map((campo) => (
-                  <CampoEntrada
-                    key={campo.campoId}
-                    campo={campo}
-                    formulario={layout.id}
-                    valor={valorPorChave[campo.chave] ?? ''}
-                    erro={erroPorChave[campo.chave]}
-                    rotulo={rotuloPorChave[campo.chave]}
-                    desabilitado={salvando}
-                    aoAlterar={(valor, rotulo) => {
-                      alterarValor(campo.chave, valor);
-                      if (campo.tipo === 'relacionamento') setRotuloPorChave((atual) => ({ ...atual, [campo.chave]: rotulo ?? '' }));
-                    }}
-                  />
-                ))}
+                {linha.map((campo) =>
+                  emEdicao && entrada?.lista_chave.includes(campo.chave) ? (
+                    <CampoTravado key={campo.campoId} campo={campo} registro={emEdicao} erro={erroPorChave[campo.chave]} />
+                  ) : (
+                    <CampoEntrada
+                      key={campo.campoId}
+                      campo={campo}
+                      formulario={layout.id}
+                      valor={valorPorChave[campo.chave] ?? ''}
+                      erro={erroPorChave[campo.chave]}
+                      rotulo={rotuloPorChave[campo.chave]}
+                      desabilitado={salvando}
+                      aoAlterar={(valor, rotulo) => {
+                        alterarValor(campo.chave, valor);
+                        if (campo.tipo === 'relacionamento') setRotuloPorChave((atual) => ({ ...atual, [campo.chave]: rotulo ?? '' }));
+                      }}
+                    />
+                  )
+                )}
               </div>
             ))}
           </div>
@@ -469,7 +510,8 @@ export function TelaRegistros({
             filtro={filtro}
             filtroTela={filtroTela}
             totalFiltrado={lote.total}
-            podeExcluir={podeEditar}
+            podeEditar={podeEditar}
+            lista_saida={fluxo.lista_saida}
             aoExcluirEmMassa={cancelarEdicao}
           />
         ) : (
@@ -501,6 +543,30 @@ export function TelaRegistros({
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/** Coluna que vem de outra entidade por um fluxo: aqui ela só é lida, e acompanha a origem. */
+function CampoTravado({ campo, registro, erro }: { campo: CampoPreenchimento; registro: RegistroTabela; erro?: string }) {
+  const id = `campo-${campo.campoId}`;
+
+  return (
+    <div className={cn('grid min-w-0 content-start gap-1.5', CLASSE_LARGURA[campo.largura])} role="group" aria-labelledby={id}>
+      <span id={id} className="text-sm leading-snug font-medium wrap-break-word">
+        {campo.rotulo}
+      </span>
+      <div
+        className={cn(
+          'bg-muted/60 flex min-h-8 items-center gap-2 rounded-lg border border-dashed px-2.5 py-1 text-sm',
+          erro && 'border-destructive bg-destructive/5'
+        )}>
+        <LockIcon className="text-muted-foreground size-3.5 shrink-0" aria-label="Só leitura" />
+        <span className="min-w-0 wrap-break-word whitespace-pre-wrap">
+          {formatarCelula(campo.tipo === 'relacionamento' ? 'texto' : campo.tipo, valorCelula({ ...campo, nome: campo.rotulo }, registro), campo.formato)}
+        </span>
+      </div>
+      {erro && <p className="text-destructive text-xs wrap-break-word">{erro}</p>}
     </div>
   );
 }

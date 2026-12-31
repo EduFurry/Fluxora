@@ -77,6 +77,8 @@ model entidade {
   espaco_trabalho        espaco_trabalho             @relation(fields: [Espaco_trabalho_id], references: [id], onDelete: Cascade, map: "fk_entidade_espaco")
   lista_formulario       formulario[]
   lista_registro         registro[]
+  lista_fluxo_saida      fluxo[]                     @relation("fluxo_origem")
+  lista_fluxo_entrada    fluxo[]                     @relation("fluxo_destino")
 
   @@index([Usuario_criador_id], map: "idx_entidade_criador")
   @@index([Espaco_trabalho_id], map: "idx_entidade_espaco")
@@ -143,6 +145,10 @@ model registro {
   lista_referencia       registro_relacionamento[] @relation("relacionamento_destino")
   lista_relacionamento   registro_relacionamento[] @relation("relacionamento_origem")
   lista_indice           registro_indice[]
+  /// Linhas criadas a partir deste registro, uma por fluxo.
+  lista_envio            fluxo_registro[]          @relation("fluxo_registro_origem")
+  /// Preenchido se este registro é uma linha criada por um fluxo.
+  recebimento            fluxo_registro?           @relation("fluxo_registro_destino")
 
   @@index([Usuario_atualizador_id], map: "idx_registro_atualizador")
   @@index([Usuario_criador_id], map: "idx_registro_criador")
@@ -311,4 +317,42 @@ model regra_formatacao {
   campo_entidade    campo_entidade @relation(fields: [Campo_entidade_id], references: [id], onDelete: Cascade, map: "fk_regra_formatacao_campo")
 
   @@index([Campo_entidade_id, ordem], map: "idx_regra_formatacao_campo")
+}
+
+/// Fluxo entre duas entidades do mesmo dono: cada registro da origem (uma venda) vira uma linha no
+/// destino (a conferência dela). As colunas trazidas são uma cópia, gravada na mesma transação em
+/// que a origem muda (`src/lib/fluxos.ts`).
+model fluxo {
+  id                  BigInt           @id @default(autoincrement())
+  Entidade_origem_id  BigInt
+  Entidade_destino_id BigInt
+  /// Quando a linha é criada: `cadastro`, `regra` ou `manual`.
+  gatilho             String           @db.VarChar(20)
+  /// Colunas trazidas, valores iniciais e regras (`src/lib/schemas/fluxos.ts`).
+  configuracao        String           @db.LongText
+  criado_em           DateTime         @default(now()) @db.DateTime(3)
+  /// RESTRICT: uma entidade só é excluída depois dos fluxos de que faz parte.
+  origem              entidade         @relation("fluxo_origem", fields: [Entidade_origem_id], references: [id], onDelete: Restrict, map: "fk_fluxo_origem")
+  destino             entidade         @relation("fluxo_destino", fields: [Entidade_destino_id], references: [id], onDelete: Restrict, map: "fk_fluxo_destino")
+  lista_registro      fluxo_registro[]
+
+  @@unique([Entidade_origem_id, Entidade_destino_id], map: "uk_fluxo")
+  @@index([Entidade_destino_id], map: "idx_fluxo_destino")
+}
+
+/// Ligação de um para um entre o registro de origem e a linha criada para ele. As chaves garantem
+/// "uma venda, uma linha": um registro tem no máximo uma linha por fluxo, e a linha vem de um só.
+model fluxo_registro {
+  Fluxo_id            BigInt
+  Registro_origem_id  BigInt
+  Registro_destino_id BigInt   @unique(map: "uk_fluxo_registro_destino")
+  /// Alguém já alterou a linha: ela não sai mais junto com o registro de origem.
+  alterado            Boolean  @default(false)
+  fluxo               fluxo    @relation(fields: [Fluxo_id], references: [id], onDelete: Cascade, map: "fk_fluxo_registro_fluxo")
+  /// RESTRICT: o banco não deixa excluir o registro de origem enquanto a linha dele existir.
+  origem              registro @relation("fluxo_registro_origem", fields: [Registro_origem_id], references: [id], onDelete: Restrict, map: "fk_fluxo_registro_origem")
+  destino             registro @relation("fluxo_registro_destino", fields: [Registro_destino_id], references: [id], onDelete: Cascade, map: "fk_fluxo_registro_destino")
+
+  @@id([Fluxo_id, Registro_origem_id])
+  @@index([Registro_origem_id], map: "idx_fluxo_registro_origem")
 }

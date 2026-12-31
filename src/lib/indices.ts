@@ -2,7 +2,7 @@ import 'server-only';
 
 import { Prisma } from '@/../prisma/prisma/client';
 import { formatarValor } from '@/lib/formatos';
-import { ErroIntegridade } from '@/lib/integridade';
+import { emPedaco, ErroIntegridade } from '@/lib/integridade';
 import { lerDados } from '@/lib/registros';
 import { ehNumerico, lerFormato, type TipoCampo } from '@/lib/schemas/entidades';
 import { createHash } from 'node:crypto';
@@ -13,6 +13,9 @@ import { createHash } from 'node:crypto';
  * chama {@link indexarRegistro} e toda mudança desses flags chama {@link refazerIndice}, sempre
  * na mesma transação. Campos ocultos não têm índice.
  */
+
+/** Registros lidos (e linhas gravadas) por vez. */
+const PEDACO = 5_000;
 
 export type CampoIndexavel = { id: bigint; chave: string; nome: string; tipo: TipoCampo; unico: boolean; indexado: boolean; configuracao?: string | null };
 
@@ -93,12 +96,25 @@ export async function indexarRegistro<C extends CampoIndexavel>(
   return [];
 }
 
+async function gravarLinha(tx: Prisma.TransactionClient, lista_linha: Prisma.registro_indiceCreateManyInput[]) {
+  for (const pedaco of emPedaco(lista_linha, PEDACO)) await tx.registro_indice.createMany({ data: pedaco });
+}
+
+/** Índices de registros que acabaram de ser criados por um fluxo. Ele não preenche campos únicos: não há repetidos a conferir. */
+export async function indexarNovo(
+  tx: Prisma.TransactionClient,
+  lista_campo: CampoIndexavel[],
+  lista_registro: { id: bigint; dados: Record<string, unknown> }[]
+) {
+  await gravarLinha(
+    tx,
+    lista_registro.flatMap((registro) => listarLinhaIndice(registro.id, lista_campo, registro.dados))
+  );
+}
+
 export async function apagarIndice(tx: Prisma.TransactionClient, lista_id_campo: bigint[]) {
   if (lista_id_campo.length) await tx.registro_indice.deleteMany({ where: { Campo_entidade_id: { in: lista_id_campo } } });
 }
-
-/** Registros lidos (e linhas gravadas) por vez ao refazer os índices. */
-const PEDACO = 5_000;
 
 /** Valores repetidos citados na mensagem de erro. */
 const MAXIMO_EXEMPLO = 3;
@@ -153,9 +169,7 @@ export async function refazerIndice(tx: Prisma.TransactionClient, entidadeId: bi
     }
 
     // Já se sabe que a operação será recusada: continua só para contar os repetidos.
-    if (!repetidoPorCampo.size)
-      for (let inicio = 0; inicio < lista_linha.length; inicio += PEDACO)
-        await tx.registro_indice.createMany({ data: lista_linha.slice(inicio, inicio + PEDACO) });
+    if (!repetidoPorCampo.size) await gravarLinha(tx, lista_linha);
   }
 
   const [primeiro] = repetidoPorCampo;

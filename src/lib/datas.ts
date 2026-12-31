@@ -39,25 +39,24 @@ export function inicioDiaUtc(data: string) {
   return new Date(meiaNoiteUtc.getTime() - deslocamento * 60_000);
 }
 
+/** `Intl.DateTimeFormat` é caro de criar: um só para todas as conversões. */
+const formatoParte = new Intl.DateTimeFormat('en-US', {
+  timeZone: FUSO,
+  hourCycle: 'h23',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+});
+
 /**
  * O mesmo instante "visto" no fuso da empresa, como se fosse UTC: para planilhas, que não têm
  * fuso (o Excel mostraria a hora UTC).
  */
 export function horaLocalComoUtc(data: Date) {
-  const partePorTipo = Object.fromEntries(
-    new Intl.DateTimeFormat('en-US', {
-      timeZone: FUSO,
-      hourCycle: 'h23',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    })
-      .formatToParts(data)
-      .map((parte) => [parte.type, parte.value])
-  );
+  const partePorTipo = Object.fromEntries(formatoParte.formatToParts(data).map((parte) => [parte.type, parte.value]));
 
   return new Date(Date.UTC(+partePorTipo.year, +partePorTipo.month - 1, +partePorTipo.day, +partePorTipo.hour, +partePorTipo.minute, +partePorTipo.second));
 }
@@ -70,7 +69,7 @@ export function formatarDataCurta(data: string) {
 }
 
 /** "Agora" no fuso da empresa, no formato do `<input type="datetime-local">` (`AAAA-MM-DDTHH:MM`). */
-export const agora = () => horaLocalComoUtc(new Date()).toISOString().slice(0, 16);
+export const agora = (data = new Date()) => horaLocalComoUtc(data).toISOString().slice(0, 16);
 
 /** `AAAA-MM-DDTHH:MM` → `DD/MM/AAAA HH:MM`. A hora já é a local: não há conversão de fuso. */
 export function formatarDataHoraLocal(texto: string) {

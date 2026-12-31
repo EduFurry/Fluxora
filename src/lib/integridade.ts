@@ -78,6 +78,38 @@ export async function travarEntidade(tx: Prisma.TransactionClient, entidadeId: b
   return lista_linha.length > 0;
 }
 
+/** Itens por comando ao gravar, conferir ou apagar muitos registros (evita listas `IN` enormes). */
+const PEDACO = 2_000;
+
+export function* emPedaco<T>(lista: T[], tamanho = PEDACO) {
+  for (let inicio = 0; inicio < lista.length; inicio += tamanho) yield lista.slice(inicio, inicio + tamanho);
+}
+
+/**
+ * Caracteres por comando ao gravar o conteúdo de muitos registros. O banco recusa um comando acima de
+ * 16 MB (`max_allowed_packet`); a folga é para acentos, aspas e barras, que ocupam mais no envio.
+ */
+const PEDACO_TEXTO = 2_000_000;
+
+/** Como {@link emPedaco}, sem passar também de {@link PEDACO_TEXTO}. */
+export function* emPedacoTexto<T extends { texto: string }>(lista: T[]) {
+  let pedaco: T[] = [];
+  let total = 0;
+
+  for (const item of lista) {
+    if (pedaco.length === PEDACO || (pedaco.length && total + item.texto.length > PEDACO_TEXTO)) {
+      yield pedaco;
+      pedaco = [];
+      total = 0;
+    }
+
+    pedaco.push(item);
+    total += item.texto.length;
+  }
+
+  if (pedaco.length) yield pedaco;
+}
+
 type CampoVerificado = { id: bigint; chave: string; tipo: string };
 
 /** Caminho JSON do valor de um campo em `registro.dados` (a chave é um UUID vindo do banco). Vai sempre como parâmetro da consulta. */
@@ -191,6 +223,35 @@ export async function listarReferenciaRegistro(db: Banco, registroId: bigint, en
   return lista_linha.map((linha) => ({ entidade: linha.entidade, total: Number(linha.total) }));
 }
 
+/** Vínculos vindos de OUTRAS entidades para estes registros (inclusive de campos ocultos): quem é apontado não pode ser excluído. */
+export async function listarVinculoRecebido(tx: Prisma.TransactionClient, entidadeId: bigint, lista_id: bigint[]) {
+  const lista_vinculo: { origem: bigint; destino: bigint; entidade: string }[] = [];
+
+  for (const pedaco of emPedaco(lista_id)) {
+    const lista_linha = await tx.$queryRaw<typeof lista_vinculo>`
+      SELECT rr.Registro_origem_id AS origem, rr.Registro_destino_id AS destino, e.nome AS entidade
+      FROM registro_relacionamento rr
+      JOIN campo_entidade c ON c.id = rr.Campo_entidade_id
+      JOIN entidade e ON e.id = c.Entidade_id
+      WHERE rr.Registro_destino_id IN (${Prisma.join(pedaco)}) AND c.Entidade_id <> ${entidadeId}`;
+
+    lista_vinculo.push(...lista_linha.map((linha) => ({ ...linha, origem: BigInt(linha.origem), destino: BigInt(linha.destino) })));
+  }
+
+  return lista_vinculo;
+}
+
+/**
+ * Apaga registros de uma entidade. Vínculos vindos da própria entidade (inclusive de um registro
+ * para si mesmo) saem junto: o campo fica vazio em quem apontava para eles.
+ */
+export async function apagarRegistro(tx: Prisma.TransactionClient, entidadeId: bigint, lista_id: bigint[]) {
+  for (const pedaco of emPedaco(lista_id)) {
+    await tx.registro_relacionamento.deleteMany({ where: { Registro_destino_id: { in: pedaco }, campo_entidade: { Entidade_id: entidadeId } } });
+    await tx.registro.deleteMany({ where: { id: { in: pedaco }, Entidade_id: entidadeId } });
+  }
+}
+
 /** "1 registro de Venda aponta" / "3 registros de Venda e 1 registro de Pedido apontam". */
 export function descreverReferencia(lista_referencia: Referencia[]) {
   const total = lista_referencia.reduce((soma, referencia) => soma + referencia.total, 0);
@@ -204,6 +265,17 @@ export async function listarCampoReferencia(db: Banco, entidadeId: bigint) {
   return db.campo_entidade.findMany({
     where: { Entidade_destino_id: entidadeId, Entidade_id: { not: entidadeId } },
     orderBy: [{ entidade: { nome: 'asc' } }, { nome: 'asc' }],
-    select: { id: true, nome: true, excluido_em: true, entidade: { select: { nome: true } } },
+    select: {
+      id: true,
+      chave: true,
+      nome: true,
+      tipo: true,
+      unico: true,
+      configuracao: true,
+      Entidade_id: true,
+      Entidade_destino_id: true,
+      excluido_em: true,
+      entidade: { select: { nome: true } },
+    },
   });
 }
