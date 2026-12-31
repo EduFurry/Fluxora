@@ -1,6 +1,7 @@
 'use server';
 
 import type { EstadoAcao } from '@/app/actions/areas';
+import { escaparLike } from '@/lib/consulta-registros';
 import { verificarSessao } from '@/lib/dal';
 import { prisma } from '@/lib/prisma';
 import { alvoSchema, buscaUsuarioSchema, compartilharSchema, type Permissao, removerCompartilhamentoSchema } from '@/lib/schemas/compartilhamento';
@@ -106,12 +107,12 @@ export async function buscarUsuario(entrada: unknown): Promise<Pessoa[]> {
 
   if (!usuario || !resultado.success) return [];
 
-  const lista_usuario = await prisma.usuario.findMany({
-    where: { id: { not: usuario.id }, desativado_em: null, OR: [{ nome: { contains: resultado.data } }, { email: { contains: resultado.data } }] },
-    orderBy: { nome: 'asc' },
-    take: 8,
-    ...selecaoPessoa,
-  });
+  // Sem o `contains` do Prisma: ele gera `CONCAT('%', ?, '%')`, que o banco da hospedagem recusa (erro 1267, collations misturadas).
+  const trecho = `%${escaparLike(resultado.data)}%`;
+  const lista_usuario = await prisma.$queryRaw<{ id: bigint; nome: string; email: string }[]>`
+    SELECT id, nome, email FROM usuario
+    WHERE id <> ${usuario.id} AND desativado_em IS NULL AND (nome LIKE ${trecho} OR email LIKE ${trecho})
+    ORDER BY nome LIMIT 8`;
 
   return lista_usuario.map(({ id, nome, email }) => ({ id: id.toString(), nome, email }));
 }
