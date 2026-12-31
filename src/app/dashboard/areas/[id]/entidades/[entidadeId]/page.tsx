@@ -4,16 +4,18 @@ import { TelaRegistros } from '@/components/registros/tela-registros';
 import { chaveLayout } from '@/components/registros/tipos';
 import { Badge } from '@/components/ui/badge';
 import { buttonVariants } from '@/components/ui/button';
-import { acessoEntidade, filtrarCampo, podeEditarRegistro } from '@/lib/acesso';
+import { acessoEntidade, filtrarCampo, filtrarLayout, podeEditarRegistro } from '@/lib/acesso';
 import { carregarLote, contarPendencia, listarRegraFormatacao, rotularFiltro } from '@/lib/consulta-registros';
 import { exigirSessao } from '@/lib/dal';
 import { agora } from '@/lib/datas';
+import { COOKIE_MODO, lerModo } from '@/lib/edicao-tabela';
 import { listarFluxoEntidade } from '@/lib/fluxos';
 import { prisma } from '@/lib/prisma';
-import { listarCampo, listarLayout } from '@/lib/registros';
+import { listarCampo, listarCampoAvulso, listarLayout } from '@/lib/registros';
 import { parseId } from '@/lib/schemas/comum';
 import { decodificarFiltro, filtroPadrao, PARAMETRO_FILTRO, sanitizarFiltro } from '@/lib/schemas/filtros';
 import { Settings2Icon } from 'lucide-react';
+import { cookies } from 'next/headers';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 
@@ -50,9 +52,8 @@ export default async function Page({ params, searchParams }: Props) {
   const lista_campo = filtrarCampo(acesso, lista_campo_entidade);
   const lista_coluna = lista_campo.map((campo) => ({ chave: campo.chave, nome: campo.nome, tipo: campo.tipo, formato: campo.formato }));
   // Quem só lê também recebe os layouts: a tabela usa os rótulos do formulário.
-  const lista_layout = (await listarLayout(entidadeId, lista_campo)).filter((layout) =>
-    podeEditar ? !lista_id_formulario || (layout.id !== null && lista_id_formulario.has(BigInt(layout.id))) : !lista_id_campo
-  );
+  const lista_layout_entidade = await listarLayout(entidadeId, lista_campo);
+  const lista_layout = podeEditar ? filtrarLayout(acesso, lista_layout_entidade) : lista_id_campo ? [] : lista_layout_entidade;
   // Filtros da URL nunca são confiados: só colunas visíveis, operadores do tipo e valores válidos.
   const filtro = sanitizarFiltro(decodificarFiltro(parametro(busca[PARAMETRO_FILTRO])) ?? filtroPadrao(), lista_coluna);
 
@@ -109,6 +110,9 @@ export default async function Page({ params, searchParams }: Props) {
           podeEditar={podeEditar}
           lista_layout={lista_layout}
           layoutInicial={parametro(busca.formulario) ?? null}
+          // Quem recebeu só alguns formulários não altera o que está fora deles.
+          lista_avulso={podeEditar && !lista_id_formulario ? listarCampoAvulso(lista_campo, lista_layout) : []}
+          modoInicial={lerModo((await cookies()).get(COOKIE_MODO)?.value)}
           lista_coluna={lista_coluna}
           lista_registro={consulta.lista_registro}
           lote={{

@@ -107,6 +107,10 @@ export function podeUsarFormulario(acesso: AcessoEntidade, formularioId: bigint 
   return !acesso.lista_id_formulario || (formularioId !== null && acesso.lista_id_formulario.has(formularioId));
 }
 
+/** Só os formulários pelos quais o usuário pode gravar. */
+export const filtrarLayout = <L extends { id: string | null }>(acesso: AcessoEntidade, lista_layout: L[]) =>
+  lista_layout.filter((layout) => podeUsarFormulario(acesso, layout.id === null ? null : BigInt(layout.id)));
+
 /** Dono, membros com edição e quem recebeu um formulário criam, editam e excluem registros. */
 export const podeEditarRegistro = (papel: PapelArea) => papel !== 'leitura';
 

@@ -2,10 +2,9 @@
 
 import { criarRegistro, editarRegistro, excluirRegistro, type ResultadoRegistro } from '@/app/actions/registros';
 import { formatarCelula, valorCelula } from '@/components/registros/celulas';
-import { EntradaNumero } from '@/components/registros/entrada-numero';
+import { EntradaCampo } from '@/components/registros/entrada-campo';
 import { FiltrosRegistros } from '@/components/registros/filtros-registros';
 import { FormatacaoColunas } from '@/components/registros/formatacao-colunas';
-import { PesquisaRegistros } from '@/components/registros/pesquisa-registros';
 import { TabelaRegistros } from '@/components/registros/tabela-registros';
 import {
   chaveLayout,
@@ -17,18 +16,18 @@ import {
   type RegistroTabela,
 } from '@/components/registros/tipos';
 import { Button, buttonVariants } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Textarea } from '@/components/ui/textarea';
+import { useEdicaoTabela, valorRegistro, type EdicaoTabela } from '@/hooks/use-edicao-tabela';
+import { useModo } from '@/hooks/use-modo';
 import { usePreferencia } from '@/hooks/use-preferencia';
 import { agora } from '@/lib/datas';
+import { listarCampoTabela, type ModoPreenchimento } from '@/lib/edicao-tabela';
 import type { EscopoFiltro, FiltroTela } from '@/lib/filtro-tela';
-import { ehNumerico, listarOpcao } from '@/lib/schemas/entidades';
 import { filtroPadrao, filtroPendencia, mesmoFiltro, PARAMETRO_FILTRO, type Filtro } from '@/lib/schemas/filtros';
 import type { RegraFormatacao } from '@/lib/schemas/formatacao';
 import { CLASSE_LARGURA } from '@/lib/schemas/formularios';
-import { erroPorCampo, listarDiaEdicao, montarSchemaRegistro, valorParaEntrada, type EntradaPorChave } from '@/lib/schemas/registros';
+import { erroPorCampo, listarDiaEdicao, montarSchemaRegistro, type EntradaPorChave } from '@/lib/schemas/registros';
 import { padraoParaEntrada } from '@/lib/schemas/regras';
 import { cn } from '@/lib/utils_shadcn';
 import {
@@ -40,7 +39,9 @@ import {
   PencilIcon,
   PencilRulerIcon,
   PlusIcon,
-  SearchIcon,
+  RectangleEllipsisIcon,
+  RefreshCwIcon,
+  Table2Icon,
   Trash2Icon,
   TriangleAlertIcon,
   XIcon,
@@ -57,6 +58,9 @@ type Props = {
   podeEditar: boolean;
   lista_layout: LayoutPreenchimento[];
   layoutInicial: string | null;
+  /** Campos que não estão em nenhum formulário, mas podem ser alterados direto na tabela. */
+  lista_avulso: CampoPreenchimento[];
+  modoInicial: ModoPreenchimento;
   /** Campos visíveis da entidade, na ordem definida pelo dono. */
   lista_coluna: ColunaTabela[];
   /** Lote carregado do banco (a tabela pagina dentro dele). */
@@ -84,15 +88,6 @@ function valorInicial(lista_coluna: ColunaTabela[], layout: LayoutPreenchimento 
   return Object.fromEntries(lista_coluna.map((coluna) => [coluna.chave, padraoParaEntrada(coluna.tipo, padraoPorChave.get(coluna.chave) ?? null, momento)]));
 }
 
-function valorRegistro(lista_coluna: ColunaTabela[], registro: RegistroTabela): EntradaPorChave {
-  return Object.fromEntries(
-    lista_coluna.map((coluna) => [
-      coluna.chave,
-      coluna.tipo === 'relacionamento' ? (registro.relacionamentoPorChave[coluna.chave]?.id ?? '') : valorParaEntrada(registro.valorPorChave[coluna.chave]),
-    ])
-  );
-}
-
 const rotuloRelacionamento = (registro: RegistroTabela) =>
   Object.fromEntries(Object.entries(registro.relacionamentoPorChave).map(([chave, relacionado]) => [chave, relacionado.rotulo]));
 
@@ -104,8 +99,9 @@ function nomeRegistro(lista_coluna: ColunaTabela[], registro: RegistroTabela) {
 }
 
 /**
- * Tela de dados da entidade: formulário de preenchimento, filtros e tabela.
- * Clicar numa linha da tabela coloca o formulário em modo de edição daquele registro.
+ * Tela de dados da entidade: formulário de preenchimento, filtros e tabela. Cada pessoa escolhe como
+ * cadastra e edita: pelo formulário (clicar numa linha a abre nele) ou direto na tabela, célula por
+ * célula. Nos dois valem as mesmas permissões e regras.
  */
 export function TelaRegistros({
   areaId,
@@ -114,6 +110,8 @@ export function TelaRegistros({
   podeEditar,
   lista_layout,
   layoutInicial,
+  lista_avulso,
+  modoInicial,
   lista_coluna,
   lista_registro,
   lote,
@@ -124,6 +122,7 @@ export function TelaRegistros({
   fluxo,
   momento,
 }: Props) {
+  const [modo, setModo] = useModo(modoInicial);
   // Sem permissão de edição não há layouts (só a tabela é exibida).
   const [layoutId, setLayoutId] = useState(
     () => lista_layout.find((layout) => layout.id === layoutInicial)?.id ?? (lista_layout[0] ? chaveLayout(lista_layout[0]) : null)
@@ -149,6 +148,10 @@ export function TelaRegistros({
   const [espera, setEspera] = usePreferencia('fluxora:espera-busca', 300, ehTempo);
   const inicioBusca = useRef<number | null>(null);
   const formularioRef = useRef<HTMLFormElement>(null);
+  const telaRef = useRef<HTMLDivElement>(null);
+  /** Levar o foco ao primeiro campo quando terminar de salvar. */
+  const focarDepois = useRef(false);
+  const edicao = useEdicaoTabela(lista_coluna, lista_registro, layout?.id ?? null);
   const router = useRouter();
   const caminho = usePathname();
   const parametro = useSearchParams();
@@ -159,6 +162,14 @@ export function TelaRegistros({
     setEspera(Math.max(0, performance.now() - inicioBusca.current - lote.ms));
     inicioBusca.current = null;
   }, [consultando, lote.ms, setEspera]);
+
+  // Só depois de salvar: até lá os campos estão desabilitados e não recebem o foco.
+  useEffect(() => {
+    if (salvando || !focarDepois.current) return;
+
+    focarDepois.current = false;
+    telaRef.current?.querySelector<HTMLElement>('[data-campo]')?.focus();
+  }, [salvando]);
 
   /**
    * Muda a consulta pela URL (o servidor aplica os filtros no banco). Mudar os filtros volta
@@ -188,8 +199,21 @@ export function TelaRegistros({
     startConsulta(() => router.push(busca ? `${caminho}?${busca}` : caminho, { scroll: false }));
   }
 
-  const mostrarFormulario = podeEditar && !!layout;
-  const totalPendencia = formularioAtual ? totalPendenciaPorLayout?.[formularioAtual] : undefined;
+  const podePreencher = podeEditar && !!layout;
+  const naTabela = podePreencher && modo === 'tabela';
+  const mostrarFormulario = podePreencher && !naTabela;
+  /** O total que veio do banco, com as correções e os erros que a edição na tabela já trouxe. */
+  const totalPendencia = useMemo(() => {
+    const total = formularioAtual ? totalPendenciaPorLayout?.[formularioAtual] : undefined;
+
+    if (!formularioAtual || total === undefined || !edicao.alteradoPorId.size) return total;
+
+    return lista_registro.reduce((soma, registro) => {
+      const alterado = edicao.alteradoPorId.get(registro.id);
+
+      return alterado ? soma + Number(formularioAtual in alterado.pendenciaPorLayout) - Number(formularioAtual in registro.pendenciaPorLayout) : soma;
+    }, total);
+  }, [formularioAtual, totalPendenciaPorLayout, edicao.alteradoPorId, lista_registro]);
   const podeTerPendencia = !!layout?.lista_linha.flat().some((campo) => campo.obrigatorio || campo.lista_regra.length);
   // Sem contagem (entidade grande), o botão aparece sempre que houver regra a conferir.
   const mostrarPendencia = podeEditar && (!!filtro.pendencias || (totalPendenciaPorLayout ? !!totalPendencia : podeTerPendencia));
@@ -233,8 +257,38 @@ export function TelaRegistros({
     ];
   }, [layout, lista_coluna]);
 
-  function focarPrimeiroCampo() {
-    formularioRef.current?.querySelector<HTMLElement>('[data-campo]')?.focus();
+  /** O que a tabela deixa alterar, com as regras de cada campo. */
+  const campoPorChave = useMemo(
+    () => new Map(layout ? listarCampoTabela(layout, lista_layout, lista_avulso).map((campo) => [campo.chave, campo]) : []),
+    [layout, lista_layout, lista_avulso]
+  );
+
+  /** Por que uma célula só pode ser lida, ou `null`. */
+  function bloqueio(registro: RegistroTabela, { chave, nome }: ColunaTabela) {
+    const origem = registro.fluxo ? fluxo.lista_entrada.find((item) => item.id === registro.fluxo) : undefined;
+
+    if (origem?.lista_chave.includes(chave)) return `"${nome}" vem de ${origem.nome} e só muda lá.`;
+
+    return campoPorChave.has(chave) ? null : `"${nome}" não está nos seus formulários: você pode ver, mas não alterar.`;
+  }
+
+  function trocarModo(novo: ModoPreenchimento) {
+    if (novo === modo) return;
+
+    if (emEdicao) {
+      const salvo = valorRegistro(lista_coluna, emEdicao);
+
+      if (
+        lista_coluna.some(({ chave }) => valorPorChave[chave] !== salvo[chave]) &&
+        !window.confirm('Descartar as alterações que você não salvou neste registro?')
+      )
+        return;
+
+      cancelarEdicao();
+    }
+
+    setErroPorChave({});
+    setModo(novo);
   }
 
   function editar(registro: RegistroTabela) {
@@ -258,8 +312,9 @@ export function TelaRegistros({
     setErroPorChave({});
   }
 
-  function alterarValor(chave: string, valor: string) {
+  function alterarValor({ chave, tipo }: CampoPreenchimento, valor: string, rotulo = '') {
     setValorPorChave((atual) => ({ ...atual, [chave]: valor }));
+    if (tipo === 'relacionamento') setRotuloPorChave((atual) => ({ ...atual, [chave]: rotulo }));
     if (erroPorChave[chave]) setErroPorChave(({ [chave]: _removido, ...restante }) => restante);
   }
 
@@ -285,15 +340,13 @@ export function TelaRegistros({
     toast.success(sucesso);
     cancelarEdicao();
     // Pronto para o próximo cadastro, como numa planilha.
-    requestAnimationFrame(focarPrimeiroCampo);
+    focarDepois.current = true;
   }
 
-  function salvar(evento: React.FormEvent<HTMLFormElement>) {
-    evento.preventDefault();
+  function salvar() {
+    if (!layout || salvando) return;
 
-    if (!layout) return;
-
-    const lista_campo = layout.lista_linha.flat().filter((campo) => !entrada?.lista_chave.includes(campo.chave));
+    const lista_campo = naTabela ? [...campoPorChave.values()] : layout.lista_linha.flat().filter((campo) => !entrada?.lista_chave.includes(campo.chave));
     const valorFormulario = Object.fromEntries(lista_campo.map((campo) => [campo.chave, valorPorChave[campo.chave]]));
     const listarDia = listarDiaEdicao(valorFormulario, emEdicao && valorRegistro(lista_coluna, emEdicao), emEdicao?.lista_dia ?? []);
     const validacao = montarSchemaRegistro(lista_campo, listarDia).safeParse(valorFormulario);
@@ -301,6 +354,8 @@ export function TelaRegistros({
     if (!validacao.success) {
       setErroPorChave(erroPorCampo(validacao.error));
       toast.error(validacao.error.issues[0]?.message ?? 'Confira os campos destacados.');
+      // Numa tabela larga, a coluna com o erro pode estar fora da tela.
+      if (naTabela) requestAnimationFrame(() => telaRef.current?.querySelector<HTMLElement>('[data-campo][aria-invalid]')?.focus());
       return;
     }
 
@@ -310,7 +365,7 @@ export function TelaRegistros({
       const comum = { Formulario_id: layout.id, valorPorChave: valorFormulario };
       const resultado = registro
         ? await editarRegistro({ ...comum, Registro_id: registro.id, vistoPorChave: registro.fluxo ? valorRegistro(lista_coluna, registro) : {} })
-        : await criarRegistro({ ...comum, Entidade_id: entidadeId });
+        : await criarRegistro({ ...comum, Entidade_id: entidadeId, naTabela });
 
       tratarResultado(resultado, registro ? 'Alterações salvas.' : 'Registro cadastrado.');
     });
@@ -331,12 +386,35 @@ export function TelaRegistros({
     startTransition(async () => tratarResultado(await excluirRegistro(registro.id), 'Registro excluído.'));
   }
 
+  const escolhaLayout = lista_layout.length > 1 && (
+    <Select
+      items={lista_layout.map((item) => ({ value: chaveLayout(item), label: item.nome }))}
+      value={layoutId}
+      onValueChange={(valor) => valor && trocarLayout(valor as string)}>
+      <SelectTrigger size="sm" aria-label="Formulário usado" title={naTabela ? 'Formulário que define os nomes, a ordem e as regras das colunas' : undefined}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {lista_layout.map((item) => (
+          <SelectItem key={chaveLayout(item)} value={chaveLayout(item)}>
+            {item.nome}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+
   return (
-    <div className="grid grid-cols-1 gap-6">
+    <div ref={telaRef} className="grid grid-cols-1 gap-6">
+      {podePreencher && <EscolhaModo modo={modo} aoEscolher={trocarModo} />}
+
       {mostrarFormulario && (
         <form
           ref={formularioRef}
-          onSubmit={salvar}
+          onSubmit={(e) => {
+            e.preventDefault();
+            salvar();
+          }}
           onKeyDown={(e) => e.key === 'Escape' && emEdicao && cancelarEdicao()}
           noValidate
           className={cn(
@@ -365,23 +443,7 @@ export function TelaRegistros({
             </div>
 
             <div className="flex items-center gap-1">
-              {lista_layout.length > 1 && (
-                <Select
-                  items={lista_layout.map((item) => ({ value: chaveLayout(item), label: item.nome }))}
-                  value={layoutId}
-                  onValueChange={(valor) => valor && trocarLayout(valor as string)}>
-                  <SelectTrigger size="sm" aria-label="Formulário usado">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {lista_layout.map((item) => (
-                      <SelectItem key={chaveLayout(item)} value={chaveLayout(item)}>
-                        {item.nome}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              )}
+              {escolhaLayout}
               {dono && (
                 <Link
                   href={
@@ -414,10 +476,7 @@ export function TelaRegistros({
                       erro={erroPorChave[campo.chave]}
                       rotulo={rotuloPorChave[campo.chave]}
                       desabilitado={salvando}
-                      aoAlterar={(valor, rotulo) => {
-                        alterarValor(campo.chave, valor);
-                        if (campo.tipo === 'relacionamento') setRotuloPorChave((atual) => ({ ...atual, [campo.chave]: rotulo ?? '' }));
-                      }}
+                      aoAlterar={(valor, rotulo) => alterarValor(campo, valor, rotulo)}
                     />
                   )
                 )}
@@ -452,8 +511,12 @@ export function TelaRegistros({
 
       <div className="grid min-w-0 grid-cols-1 gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-semibold">Registros</h2>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <h2 className="font-semibold">Registros</h2>
+            {naTabela && <SituacaoEdicao edicao={edicao} />}
+          </div>
           <div className="flex flex-wrap items-center gap-2">
+            {naTabela && escolhaLayout}
             {mostrarPendencia && formularioAtual && (
               <Button
                 type="button"
@@ -495,7 +558,7 @@ export function TelaRegistros({
 
         <AvisoLote lote={lote} totalCarregado={lista_registro.length} consultando={consultando} aoConsultar={consultar} />
 
-        {lista_registro.length ? (
+        {(lista_registro.length > 0 || naTabela) && (
           <TabelaRegistros
             // Nova consulta (filtros ou lote) volta à primeira página.
             key={`${JSON.stringify(filtro)}|${lote.lote}|${lote.tudo}`}
@@ -512,9 +575,16 @@ export function TelaRegistros({
             totalFiltrado={lote.total}
             podeEditar={podeEditar}
             lista_saida={fluxo.lista_saida}
-            aoExcluirEmMassa={cancelarEdicao}
+            aoExcluirEmMassa={() => emEdicao && cancelarEdicao()}
+            edicao={edicao}
+            naTabela={
+              naTabela
+                ? { campoPorChave, bloqueio, cadastro: { valorPorChave, rotuloPorChave, erroPorChave, salvando, aoAlterar: alterarValor, aoCadastrar: salvar } }
+                : null
+            }
           />
-        ) : (
+        )}
+        {!lista_registro.length && (
           <div className="text-muted-foreground flex min-h-40 flex-col items-center justify-center gap-2 rounded-xl border border-dashed p-8 text-center text-sm">
             {filtro.pendencias ? (
               <>
@@ -537,12 +607,75 @@ export function TelaRegistros({
             ) : (
               <>
                 <p className="text-foreground font-medium">Nenhum registro ainda</p>
-                <p>{mostrarFormulario ? 'Preencha o formulário para cadastrar o primeiro.' : 'Os registros cadastrados aparecerão aqui.'}</p>
+                <p>
+                  {naTabela
+                    ? 'Preencha a primeira linha da tabela e aperte Enter para cadastrar.'
+                    : mostrarFormulario
+                      ? 'Preencha o formulário para cadastrar o primeiro.'
+                      : 'Os registros cadastrados aparecerão aqui.'}
+                </p>
               </>
             )}
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+const LISTA_ESCOLHA_MODO = [
+  { modo: 'formulario', rotulo: 'Pelo formulário', Icone: RectangleEllipsisIcon },
+  { modo: 'tabela', rotulo: 'Direto na tabela', Icone: Table2Icon },
+] as const;
+
+function EscolhaModo({ modo: atual, aoEscolher }: { modo: ModoPreenchimento; aoEscolher: (modo: ModoPreenchimento) => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-sm">
+      <span id="escolha-modo" className="text-muted-foreground">
+        Cadastrar e editar
+      </span>
+      <div role="group" aria-labelledby="escolha-modo" className="bg-muted flex gap-0.5 rounded-lg p-0.5">
+        {LISTA_ESCOLHA_MODO.map(({ modo, rotulo, Icone }) => (
+          <Button
+            key={modo}
+            type="button"
+            size="sm"
+            variant="ghost"
+            aria-pressed={modo === atual}
+            onClick={() => aoEscolher(modo)}
+            className={cn(modo === atual ? 'bg-background hover:bg-background dark:hover:bg-background shadow-sm' : 'text-muted-foreground')}>
+            <Icone />
+            {rotulo}
+          </Button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** O que aconteceu com as alterações feitas na tabela: elas são salvas sozinhas, sem um botão que confirme. */
+function SituacaoEdicao({ edicao: { alteradoPorId, rascunhoPorCelula, atualizar } }: { edicao: EdicaoTabela }) {
+  const lista_rascunho = [...rascunhoPorCelula.values()];
+  const totalErro = lista_rascunho.filter((rascunho) => rascunho.erro).length;
+  const texto = totalErro
+    ? `${totalErro} ${totalErro === 1 ? 'célula não foi salva' : 'células não foram salvas'}`
+    : lista_rascunho.length
+      ? 'Salvando...'
+      : alteradoPorId.size
+        ? 'Tudo salvo'
+        : 'Cada alteração é salva na hora';
+
+  return (
+    <div className="flex items-center gap-1 text-sm">
+      <span role="status" className={totalErro ? 'text-destructive' : 'text-muted-foreground'}>
+        {texto}
+      </span>
+      {alteradoPorId.size > 0 && (
+        <Button type="button" variant="ghost" size="sm" onClick={atualizar} title="Reaplicar os filtros e a ordem com os valores novos">
+          <RefreshCwIcon />
+          Atualizar tabela
+        </Button>
+      )}
     </div>
   );
 }
@@ -590,101 +723,8 @@ function CampoEntrada({
   desabilitado: boolean;
   aoAlterar: (valor: string, rotulo?: string) => void;
 }) {
-  const [pesquisando, setPesquisando] = useState(false);
   const id = `campo-${campo.campoId}`;
   const idAjuda = `${id}-ajuda`;
-  const comum = {
-    id,
-    'data-campo': true,
-    disabled: desabilitado,
-    'aria-invalid': !!erro || undefined,
-    'aria-describedby': erro || campo.descricao ? idAjuda : undefined,
-  };
-
-  function entrada() {
-    if (ehNumerico(campo.tipo))
-      return (
-        <EntradaNumero
-          {...comum}
-          tipo={campo.tipo}
-          formato={campo.formato}
-          value={valor}
-          onChange={(e) => aoAlterar(e.target.value)}
-          placeholder={campo.placeholder}
-        />
-      );
-
-    switch (campo.tipo) {
-      case 'texto_longo':
-        return <Textarea {...comum} value={valor} onChange={(e) => aoAlterar(e.target.value)} placeholder={campo.placeholder} className="min-h-20" />;
-      case 'data':
-        return <Input {...comum} type="date" value={valor} onChange={(e) => aoAlterar(e.target.value)} />;
-      case 'data_hora':
-        return <Input {...comum} type="datetime-local" value={valor} onChange={(e) => aoAlterar(e.target.value)} />;
-      case 'opcao': {
-        const lista_opcao = listarOpcao(campo.formato);
-
-        return (
-          <div className="flex min-w-0 gap-1">
-            <Select
-              items={lista_opcao.map((opcao) => ({ value: opcao.valor, label: opcao.rotulo }))}
-              value={valor || null}
-              onValueChange={(novo) => aoAlterar(novo ?? '')}
-              disabled={desabilitado}>
-              <SelectTrigger {...comum} className="min-w-0 flex-1">
-                <SelectValue placeholder={campo.placeholder || 'Selecione...'} />
-              </SelectTrigger>
-              <SelectContent>
-                {lista_opcao.map((opcao) => (
-                  <SelectItem key={opcao.valor} value={opcao.valor}>
-                    {opcao.rotulo}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {valor && !campo.obrigatorio && (
-              <Button type="button" variant="ghost" size="icon" onClick={() => aoAlterar('')} disabled={desabilitado} aria-label={`Limpar ${campo.rotulo}`}>
-                <XIcon />
-              </Button>
-            )}
-          </div>
-        );
-      }
-      case 'relacionamento':
-        // Janela de pesquisa (paginada no banco) em vez de lista: funciona com qualquer quantidade de registros.
-        return (
-          <div className="flex min-w-0 gap-1">
-            <Button
-              {...comum}
-              type="button"
-              variant="outline"
-              onClick={() => setPesquisando(true)}
-              className="min-w-0 flex-1 justify-start font-normal"
-              aria-haspopup="dialog">
-              <SearchIcon className="text-muted-foreground" />
-              <span className={cn('truncate', !valor && 'text-muted-foreground')}>
-                {valor ? rotulo || `Registro #${valor}` : campo.placeholder || `Escolher ${campo.destinoNome ?? 'registro'}...`}
-              </span>
-            </Button>
-            {valor && !campo.obrigatorio && (
-              <Button type="button" variant="ghost" size="icon" onClick={() => aoAlterar('')} disabled={desabilitado} aria-label={`Limpar ${campo.rotulo}`}>
-                <XIcon />
-              </Button>
-            )}
-            <PesquisaRegistros
-              aberto={pesquisando}
-              aoFechar={() => setPesquisando(false)}
-              chave={campo.chave}
-              formulario={formulario}
-              titulo={`Escolher ${campo.destinoNome ?? 'registro'}`}
-              aoEscolher={([escolhido]) => escolhido && aoAlterar(escolhido.id, escolhido.rotulo)}
-            />
-          </div>
-        );
-      default:
-        return <Input {...comum} type="text" value={valor} onChange={(e) => aoAlterar(e.target.value)} placeholder={campo.placeholder} maxLength={255} />;
-    }
-  }
 
   return (
     <div className={cn('grid min-w-0 content-start gap-1.5', CLASSE_LARGURA[campo.largura])}>
@@ -694,7 +734,18 @@ function CampoEntrada({
           {campo.obrigatorio && <span className="text-destructive"> *</span>}
         </span>
       </Label>
-      {entrada()}
+      <EntradaCampo
+        campo={campo}
+        formulario={formulario}
+        valor={valor}
+        rotulo={rotulo}
+        aoAlterar={aoAlterar}
+        id={id}
+        data-campo
+        disabled={desabilitado}
+        aria-invalid={!!erro || undefined}
+        aria-describedby={erro || campo.descricao ? idAjuda : undefined}
+      />
       {(erro || campo.descricao) && (
         <p id={idAjuda} className={cn('text-xs wrap-break-word', erro ? 'text-destructive' : 'text-muted-foreground')}>
           {erro || campo.descricao}

@@ -3,11 +3,13 @@
 import { enviarRegistro } from '@/app/actions/fluxos';
 import { excluirListaRegistro } from '@/app/actions/registros';
 import { CabecalhoColuna, EscolhaColunas } from '@/components/registros/cabecalho-coluna';
+import { CelulaEditavel } from '@/components/registros/celula-editavel';
 import { formatarCelula, valorCelula, valorResumo } from '@/components/registros/celulas';
 import { ehListaChave, ehOrdem, LISTA_COLUNA_FIXA, ordenarRegistro, type ChaveFixa, type Ordem } from '@/components/registros/colunas';
 import { Escolha } from '@/components/registros/escolha';
 import { ExportarRegistros } from '@/components/registros/exportar-registros';
 import { IconeProblemas } from '@/components/registros/icone-problemas';
+import { LinhaNova, type CadastroTabela } from '@/components/registros/linha-nova';
 import type { ColunaTabela, FluxoEntidade, RegistroTabela } from '@/components/registros/tipos';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -22,8 +24,10 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { chaveCelula, type EdicaoTabela } from '@/hooks/use-edicao-tabela';
 import { usePreferencia } from '@/hooks/use-preferencia';
 import { hoje } from '@/lib/datas';
+import type { CampoTabela } from '@/lib/edicao-tabela';
 import { montarTeste, type FiltroTela } from '@/lib/filtro-tela';
 import { LISTA_FUNCAO_RESUMO, resumir, RESUMO_POR_TIPO, resumoPadrao, ROTULO_RESUMO, type FuncaoResumo } from '@/lib/resumo';
 import { ehNumerico } from '@/lib/schemas/entidades';
@@ -43,7 +47,7 @@ import {
   Trash2Icon,
   XIcon,
 } from 'lucide-react';
-import { useMemo, useState, useTransition } from 'react';
+import { useEffect, useMemo, useState, useTransition } from 'react';
 import { toast } from 'sonner';
 
 /** Linhas por página quando a pessoa ainda não escolheu. */
@@ -77,6 +81,14 @@ type Props = {
   lista_saida: FluxoEntidade['lista_saida'];
   /** Depois de uma exclusão em massa (ex.: sair do modo de edição). */
   aoExcluirEmMassa: () => void;
+  edicao: EdicaoTabela;
+  /** Preenchido no modo "direto na tabela": o que pode ser alterado e a linha de cadastro. */
+  naTabela: {
+    campoPorChave: Map<string, CampoTabela>;
+    /** Por que esta célula só pode ser lida, ou `null`. */
+    bloqueio: (registro: RegistroTabela, coluna: ColunaTabela) => string | null;
+    cadastro: CadastroTabela;
+  } | null;
 };
 
 /** Marcados um a um (IDs), ou todos os que atendem aos filtros no banco, carregados ou não. */
@@ -113,6 +125,8 @@ export function TabelaRegistros({
   podeEditar,
   lista_saida,
   aoExcluirEmMassa,
+  edicao: { alteradoPorId, rascunhoPorCelula, salvar, descartar, atualizar },
+  naTabela,
 }: Props) {
   const [linhaPorPagina, setLinhaPorPagina] = usePreferencia('fluxora:linhas-por-pagina', LINHA_POR_PAGINA_PADRAO, ehLinhaPorPagina);
   const [resumoPorColuna, setResumoPorColuna] = usePreferencia<Record<string, FuncaoResumo>>(`fluxora:resumos:${entidadeId}`, {}, ehResumo);
@@ -137,11 +151,19 @@ export function TabelaRegistros({
   // ------------------------------------------------------------ filtro de tela
   const soPagina = filtroTela?.escopo === 'pagina';
   const atende = useMemo(() => filtroTela && montarTeste(filtroTela.filtro, lista_coluna_total), [filtroTela, lista_coluna_total]);
-  /** Registros da tabela, em ordem. No filtro "esta página" são todos: as linhas saem depois, de cada página. */
-  const lista_registro = useMemo(
-    () => ordenarRegistro(atende && !soPagina ? lista_registro_original.filter(atende) : lista_registro_original, ordem, lista_coluna_total),
-    [lista_registro_original, atende, soPagina, ordem, lista_coluna_total]
-  );
+  const temAlterado = alteradoPorId.size > 0;
+  /** O registro com o que a pessoa alterou direto na tabela. */
+  const atual = (registro: RegistroTabela) => alteradoPorId.get(registro.id) ?? registro;
+  /**
+   * Registros da tabela, em ordem. No filtro "esta página" são todos: as linhas saem depois, de cada página.
+   * Uma célula alterada não refaz a lista (por isso `alteradoPorId` não está nas dependências): a
+   * linha sairia do lugar, ou da tela, enquanto a pessoa ainda a edita. Ordenar ou filtrar de novo refaz.
+   */
+  const lista_registro = useMemo(() => {
+    const lista_atual = lista_registro_original.map(atual);
+
+    return ordenarRegistro(atende && !soPagina ? lista_atual.filter(atende) : lista_atual, ordem, lista_coluna_total);
+  }, [lista_registro_original, atende, soPagina, ordem, lista_coluna_total]);
 
   function ordenar(nova: Ordem | null) {
     setOrdem(nova);
@@ -162,7 +184,10 @@ export function TabelaRegistros({
   const totalPagina = Math.max(1, Math.ceil(lista_registro.length / linhaPorPagina));
   const pagina = Math.min(paginaEscolhida, totalPagina);
   const inicio = (pagina - 1) * linhaPorPagina;
-  const lista_registro_pagina = lista_registro.slice(inicio, inicio + linhaPorPagina).filter((registro) => !soPagina || atende!(registro));
+  const lista_registro_pagina = lista_registro
+    .slice(inicio, inicio + linhaPorPagina)
+    .filter((registro) => !soPagina || atende!(registro))
+    .map(atual);
   const hojeTexto = useMemo(() => hoje(), []);
   const regraPorChave = useMemo(() => Map.groupBy(lista_regra, (regra) => regra.chave), [lista_regra]);
   const funcaoColuna = (coluna: ColunaTabela) => resumoPorColuna[coluna.chave] ?? resumoPadrao(coluna.tipo);
@@ -224,7 +249,13 @@ export function TabelaRegistros({
 
   /** O que vai para o servidor: tudo o que atende aos filtros vai como filtros (não como milhares de IDs). */
   function montarSelecao(): Selecao | null {
-    if (marcacao.tipo === 'banco' || lista_id_marcado.length === totalFiltrado) return { filtro, esperado: totalFiltrado };
+    // Uma alteração na tabela pode ter tirado registros do filtro: o total na tela é o de antes dela.
+    if (marcacao.tipo === 'banco' && temAlterado) {
+      atualizar();
+      toast.info('A tabela foi atualizada com as suas alterações. Confira o total e tente de novo.');
+      return null;
+    }
+    if (marcacao.tipo === 'banco' || (lista_id_marcado.length === totalFiltrado && !temAlterado)) return { filtro, esperado: totalFiltrado };
     if (lista_id_marcado.length > MAXIMO_ID_SELECAO) {
       toast.error(`Seleção grande demais (máx. ${MAXIMO_ID_SELECAO.toLocaleString('pt-BR')}). Use "Todos no banco que atendem aos filtros".`);
       return null;
@@ -283,13 +314,20 @@ export function TabelaRegistros({
           resumir(
             resumoPorColuna[coluna.chave] ?? resumoPadrao(coluna.tipo),
             coluna.tipo,
-            lista_registro.map((registro) => valorResumo(coluna, registro)),
+            lista_registro.map((registro) => valorResumo(coluna, atual(registro))),
             coluna.formato
           ),
         ])
       ),
-    [lista_coluna, lista_registro, resumoPorColuna]
+    [lista_coluna, lista_registro, alteradoPorId, resumoPorColuna]
   );
+
+  // Um erro da linha nova numa coluna oculta não teria como ser corrigido: ela volta à tela.
+  const erroCadastro = naTabela?.cadastro.erroPorChave;
+
+  useEffect(() => {
+    if (erroCadastro && lista_oculta.some((chave) => erroCadastro[chave])) setListaOculta(lista_oculta.filter((chave) => !erroCadastro[chave]));
+  }, [erroCadastro, lista_oculta, setListaOculta]);
 
   const temResumo = lista_coluna.some((coluna) => funcaoColuna(coluna) !== 'nenhum');
 
@@ -387,6 +425,7 @@ export function TabelaRegistros({
       )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-muted-foreground min-w-0 flex-1 text-xs">
+          {naTabela && 'Clique em uma célula para alterar: Enter salva e desce, Tab vai para a próxima, Esc desfaz. '}
           Clique no nome de uma coluna para ordenar os registros carregados.
           {aoSelecionar &&
             ` Clique em uma linha para editar o registro. Use as caixas da coluna # para exportar${lista_saida.length ? ', enviar' : ''} ou excluir vários.`}
@@ -460,6 +499,7 @@ export function TabelaRegistros({
                   key={coluna.chave}
                   coluna={coluna}
                   aDireita={ehNumerico(coluna.tipo) || coluna.chave === 'criado_em' || coluna.chave === 'atualizado_em'}
+                  obrigatorio={naTabela?.campoPorChave.get(coluna.chave)?.obrigatorio}
                   ordem={ordem}
                   aoOrdenar={ordenar}
                   podeOcultar={podeOcultar(coluna.chave)}
@@ -469,7 +509,10 @@ export function TabelaRegistros({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {!lista_registro_pagina.length && (
+            {naTabela && (
+              <LinhaNova cadastro={naTabela.cadastro} campoPorChave={naTabela.campoPorChave} lista_coluna={lista_coluna} totalFixa={lista_coluna_fixa.length} />
+            )}
+            {lista_registro_original.length > 0 && !lista_registro_pagina.length && (
               <TableRow className="hover:bg-transparent">
                 <TableCell colSpan={1 + lista_coluna.length + lista_coluna_fixa.length} className="text-muted-foreground h-24 text-center">
                   {soPagina ? 'Nenhuma linha desta página atende ao filtro.' : 'Nenhum registro carregado atende ao filtro.'} Para procurar em todos, use
@@ -479,7 +522,9 @@ export function TabelaRegistros({
             )}
             {lista_registro_pagina.map((registro, indice) => {
               const ativo = registro.id === selecionado;
-              const lista_problema = Object.values((formulario && registro.pendenciaPorLayout[formulario]) || {});
+              const pendenciaPorChave = (formulario && registro.pendenciaPorLayout[formulario]) || {};
+              const lista_problema = Object.values(pendenciaPorChave);
+              const primeiraEditavel = naTabela && lista_coluna.find((coluna) => !naTabela.bloqueio(registro, coluna));
 
               return (
                 <TableRow
@@ -523,15 +568,39 @@ export function TabelaRegistros({
                     </div>
                   </TableCell>
                   {lista_coluna.map((coluna) => {
+                    const { chave } = coluna;
+                    const motivo = naTabela && naTabela.bloqueio(registro, coluna);
+                    const campo = motivo ? undefined : naTabela?.campoPorChave.get(chave);
+
+                    if (campo)
+                      return (
+                        <CelulaEditavel
+                          key={chave}
+                          campo={campo}
+                          coluna={coluna}
+                          registro={registro}
+                          rascunho={rascunhoPorCelula.get(chaveCelula(registro.id, chave))}
+                          pendencia={pendenciaPorChave[chave]}
+                          primeira={coluna === primeiraEditavel}
+                          lista_regra={regraPorChave.get(chave)}
+                          hoje={hojeTexto}
+                          salvar={salvar}
+                          descartar={descartar}
+                        />
+                      );
+
                     const valor = valorCelula(coluna, registro);
 
                     return (
                       <TableCell
-                        key={coluna.chave}
+                        key={chave}
+                        title={motivo ?? undefined}
+                        onClick={motivo ? () => toast.info(motivo, { id: 'celula-bloqueada' }) : undefined}
                         className={cn(
                           'max-w-64 truncate',
                           ehNumerico(coluna.tipo) && 'text-right tabular-nums',
-                          estiloCelula(regraPorChave.get(coluna.chave), coluna.tipo, valor, hojeTexto)
+                          motivo && 'bg-muted/40 text-muted-foreground',
+                          estiloCelula(regraPorChave.get(chave), coluna.tipo, valor, hojeTexto)
                         )}>
                         {formatarCelula(coluna.tipo === 'relacionamento' ? 'texto' : coluna.tipo, valor, coluna.formato)}
                       </TableCell>
@@ -546,59 +615,63 @@ export function TabelaRegistros({
               );
             })}
           </TableBody>
-          <TableFooter className="bg-muted/30">
-            {totalPagina > 1 || soPagina ? (
-              <>
-                {linhaResumo('Página', lista_registro_pagina, true)}
-                {linhaResumo(soPagina ? 'Carregados' : 'Total', null, false)}
-              </>
-            ) : (
-              linhaResumo('Total', null, true)
-            )}
-          </TableFooter>
+          {lista_registro_original.length > 0 && (
+            <TableFooter className="bg-muted/30">
+              {totalPagina > 1 || soPagina ? (
+                <>
+                  {linhaResumo('Página', lista_registro_pagina, true)}
+                  {linhaResumo(soPagina ? 'Carregados' : 'Total', null, false)}
+                </>
+              ) : (
+                linhaResumo('Total', null, true)
+              )}
+            </TableFooter>
+          )}
         </Table>
       </div>
 
-      <nav className="text-muted-foreground flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-sm" aria-label="Paginação">
-        <span className="tabular-nums">
-          {soPagina
-            ? `${lista_registro_pagina.length.toLocaleString('pt-BR')} de ${Math.min(linhaPorPagina, lista_registro.length - inicio).toLocaleString('pt-BR')} linhas desta página · `
-            : lista_registro.length > 0 && `${(inicio + 1).toLocaleString('pt-BR')}–${(inicio + lista_registro_pagina.length).toLocaleString('pt-BR')} de `}
-          {lista_registro.length.toLocaleString('pt-BR')} {lista_registro.length === 1 ? 'registro' : 'registros'}
-          {soPagina && ' carregados'}
-          {filtroTela && !soPagina && ` (de ${lista_registro_original.length.toLocaleString('pt-BR')} carregados)`}
-          {!temResumo && ' · escolha um resumo no rodapé da coluna'}
-        </span>
+      {lista_registro_original.length > 0 && (
+        <nav className="text-muted-foreground flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-sm" aria-label="Paginação">
+          <span className="tabular-nums">
+            {soPagina
+              ? `${lista_registro_pagina.length.toLocaleString('pt-BR')} de ${Math.min(linhaPorPagina, lista_registro.length - inicio).toLocaleString('pt-BR')} linhas desta página · `
+              : lista_registro.length > 0 && `${(inicio + 1).toLocaleString('pt-BR')}–${(inicio + lista_registro_pagina.length).toLocaleString('pt-BR')} de `}
+            {lista_registro.length.toLocaleString('pt-BR')} {lista_registro.length === 1 ? 'registro' : 'registros'}
+            {soPagina && ' carregados'}
+            {filtroTela && !soPagina && ` (de ${lista_registro_original.length.toLocaleString('pt-BR')} carregados)`}
+            {!temResumo && ' · escolha um resumo no rodapé da coluna'}
+          </span>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <LinhasPorPagina
-            valor={linhaPorPagina}
-            aoAlterar={(itemPorLinha) => {
-              setLinhaPorPagina(itemPorLinha);
-              setPagina(1);
-            }}
-          />
-          {totalPagina > 1 && (
-            <div className="flex items-center gap-1">
-              <Button variant="outline" size="icon-sm" onClick={() => setPagina(1)} disabled={pagina <= 1} aria-label="Primeira página">
-                <ChevronsLeftIcon />
-              </Button>
-              <Button variant="outline" size="icon-sm" onClick={() => setPagina(pagina - 1)} disabled={pagina <= 1} aria-label="Página anterior">
-                <ChevronLeftIcon />
-              </Button>
-              <span className="px-1 tabular-nums">
-                {pagina.toLocaleString('pt-BR')} / {totalPagina.toLocaleString('pt-BR')}
-              </span>
-              <Button variant="outline" size="icon-sm" onClick={() => setPagina(pagina + 1)} disabled={pagina >= totalPagina} aria-label="Próxima página">
-                <ChevronRightIcon />
-              </Button>
-              <Button variant="outline" size="icon-sm" onClick={() => setPagina(totalPagina)} disabled={pagina >= totalPagina} aria-label="Última página">
-                <ChevronsRightIcon />
-              </Button>
-            </div>
-          )}
-        </div>
-      </nav>
+          <div className="flex flex-wrap items-center gap-3">
+            <LinhasPorPagina
+              valor={linhaPorPagina}
+              aoAlterar={(itemPorLinha) => {
+                setLinhaPorPagina(itemPorLinha);
+                setPagina(1);
+              }}
+            />
+            {totalPagina > 1 && (
+              <div className="flex items-center gap-1">
+                <Button variant="outline" size="icon-sm" onClick={() => setPagina(1)} disabled={pagina <= 1} aria-label="Primeira página">
+                  <ChevronsLeftIcon />
+                </Button>
+                <Button variant="outline" size="icon-sm" onClick={() => setPagina(pagina - 1)} disabled={pagina <= 1} aria-label="Página anterior">
+                  <ChevronLeftIcon />
+                </Button>
+                <span className="px-1 tabular-nums">
+                  {pagina.toLocaleString('pt-BR')} / {totalPagina.toLocaleString('pt-BR')}
+                </span>
+                <Button variant="outline" size="icon-sm" onClick={() => setPagina(pagina + 1)} disabled={pagina >= totalPagina} aria-label="Próxima página">
+                  <ChevronRightIcon />
+                </Button>
+                <Button variant="outline" size="icon-sm" onClick={() => setPagina(totalPagina)} disabled={pagina >= totalPagina} aria-label="Última página">
+                  <ChevronsRightIcon />
+                </Button>
+              </div>
+            )}
+          </div>
+        </nav>
+      )}
     </section>
   );
 }

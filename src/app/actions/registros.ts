@@ -1,11 +1,12 @@
 'use server';
 
 import type { Prisma } from '@/../prisma/prisma/client';
-import type { RegistroTabela } from '@/components/registros/tipos';
-import { acessoEntidade, filtrarCampo, podeEditarRegistro, podeUsarFormulario } from '@/lib/acesso';
+import type { CampoPreenchimento, RegistroTabela } from '@/components/registros/tipos';
+import { type AcessoEntidade, acessoEntidade, filtrarCampo, filtrarLayout, podeEditarRegistro, podeUsarFormulario } from '@/lib/acesso';
 import { carregarRegistro, resolverSelecao } from '@/lib/consulta-registros';
 import { verificarSessao } from '@/lib/dal';
 import { hoje } from '@/lib/datas';
+import { listarCampoTabela } from '@/lib/edicao-tabela';
 import { aoCadastrar, aoEditar, excluirLinha } from '@/lib/fluxos';
 import { formatarValor } from '@/lib/formatos';
 import { indexarRegistro } from '@/lib/indices';
@@ -30,6 +31,8 @@ import {
   layoutPreenchimento,
   lerDados,
   listarCampo,
+  listarCampoAvulso,
+  listarLayout,
   type Mudanca,
   travarRegistro,
   type Valores,
@@ -49,17 +52,27 @@ export type ResultadoRegistro =
       /** O registro como está agora, quando ele mudou depois que a pessoa abriu a tela. */
       registro?: RegistroTabela | null;
     }
-  | { ok: true };
+  | {
+      ok: true;
+      /** O registro depois de salvo, na edição de uma célula da tabela. */
+      registro?: RegistroTabela | null;
+    };
 
 const entradaSchema = z.object({ Formulario_id: z.string().nullable(), valorPorChave: z.record(z.string(), z.string()) });
 
-const novoRegistroSchema = entradaSchema.extend({ Entidade_id: z.string() });
+const novoRegistroSchema = entradaSchema.extend({
+  Entidade_id: z.string(),
+  /** Cadastro pela primeira linha da tabela, que também tem os campos fora do formulário (`listarCampoTabela`). */
+  naTabela: z.boolean().default(false),
+});
 
 const edicaoRegistroSchema = entradaSchema.extend({
   Registro_id: z.string(),
   /** Numa linha de fluxo: o registro como a pessoa o tinha na tela ao salvar. */
   vistoPorChave: z.record(z.string(), z.string()).default({}),
 });
+
+const edicaoCelulaSchema = edicaoRegistroSchema.omit({ valorPorChave: true }).extend({ chave: z.string().max(36), valor: z.string() });
 
 const SEM_PERMISSAO = 'Você não tem permissão para alterar registros desta entidade.';
 const VALOR_REPETIDO = 'Outro registro acabou de ser salvo com um valor que não pode se repetir. Confira os campos únicos e tente de novo.';
@@ -133,33 +146,48 @@ function conferirVisto(lista_campo: CampoEntidade[], atual: Valores, vistoPorCha
   );
 }
 
+/** Campos que a gravação pode mudar, com as regras de cada um: os do formulário e, na tabela, também os que estão fora dele. */
+async function listarRegra(
+  tx: Prisma.TransactionClient,
+  acesso: AcessoEntidade,
+  entidadeId: bigint,
+  formulario: string | null,
+  naTabela: boolean,
+  lista_campo: CampoEntidade[]
+): Promise<CampoPreenchimento[]> {
+  const formularioId = formulario === null ? null : parseId(formulario);
+
+  if (formulario !== null && !formularioId) throw new ErroIntegridade('Formulário não encontrado.');
+
+  const lista_layout = naTabela ? filtrarLayout(acesso, await listarLayout(entidadeId, lista_campo, tx)) : [];
+  const layout = naTabela
+    ? lista_layout.find((item) => item.id === (formularioId?.toString() ?? null))
+    : await layoutPreenchimento(entidadeId, formularioId, lista_campo, tx);
+
+  if (!layout) throw new ErroIntegridade('Formulário não encontrado. Recarregue a página.');
+  if (!naTabela) return layout.lista_linha.flat();
+
+  // Quem recebeu só alguns formulários não altera o que está fora deles.
+  return listarCampoTabela(layout, lista_layout, acesso.lista_id_formulario ? [] : listarCampoAvulso(lista_campo, lista_layout));
+}
+
 /**
- * Valida uma gravação DENTRO da transação (com a entidade já travada): formulário usado e
- * valores, pelas regras da entidade + formulário, com o mesmo schema zod do navegador.
+ * Valida os valores de uma gravação DENTRO da transação (com a entidade já travada), pelas regras
+ * da entidade + formulário, com o mesmo schema zod do navegador.
  * Confere também se cada registro relacionado é da entidade certa; se ele for apagado ao
  * mesmo tempo, a chave estrangeira recusa o vínculo. As regras sobre atributos do objeto são
  * conferidas aqui, com os dados atuais dele.
  *
- * @param anterior O registro como está salvo, nas edições (ver `listarDiaEdicao`), e as colunas que
- * só mudam pela origem do fluxo: o que vier do formulário para elas é ignorado.
+ * @param lista_regra Os campos que mudam (ver `listarRegra`). Valores de outros campos são ignorados.
+ * @param anterior O registro como está salvo, nas edições (ver `listarDiaEdicao`).
  */
 async function validarGravacao(
   tx: Prisma.TransactionClient,
-  entidadeId: bigint,
-  formularioId: string | null,
+  lista_campo: CampoEntidade[],
+  lista_regra: CampoPreenchimento[],
   valorPorChave: Record<string, unknown>,
-  anterior: (Valores & { lista_dia: string[]; lista_chave_travada: string[] }) | null = null
+  anterior: (Valores & { lista_dia: string[] }) | null = null
 ): Promise<Gravacao> {
-  const idFormulario = formularioId === null ? null : parseId(formularioId);
-
-  if (formularioId !== null && !idFormulario) throw new ErroIntegridade('Formulário não encontrado.');
-
-  const lista_campo = await listarCampo(entidadeId, tx);
-  const layout = await layoutPreenchimento(entidadeId, idFormulario, lista_campo, tx);
-
-  if (!layout) throw new ErroIntegridade('Formulário não encontrado. Recarregue a página.');
-
-  const lista_regra = layout.lista_linha.flat().filter((regra) => !anterior?.lista_chave_travada.includes(regra.chave));
   const original = anterior && Object.fromEntries(lista_regra.map((regra) => [regra.chave, entradaAtual({ ...regra, id: BigInt(regra.campoId) }, anterior)]));
   const listarDia = listarDiaEdicao(valorPorChave, original, anterior?.lista_dia ?? []);
   const resultado = montarSchemaRegistro(lista_regra, listarDia).safeParse(valorPorChave);
@@ -231,7 +259,9 @@ export async function criarRegistro(entrada: unknown): Promise<ResultadoRegistro
     await emTransacao(async (tx) => {
       if (!(await travarEntidade(tx, entidadeId, 'compartilhada'))) throw new ErroIntegridade(SEM_PERMISSAO);
 
-      const gravacao = await validarGravacao(tx, entidadeId, resultado.data.Formulario_id, resultado.data.valorPorChave);
+      const lista_campo = await listarCampo(entidadeId, tx);
+      const lista_regra = await listarRegra(tx, acesso, entidadeId, resultado.data.Formulario_id, resultado.data.naTabela, lista_campo);
+      const gravacao = await validarGravacao(tx, lista_campo, lista_regra, resultado.data.valorPorChave);
       const { dados, destinoPorCampo } = aplicarMudanca({ dados: {}, destinoPorCampo: new Map() }, gravacao);
 
       const registro = await tx.registro.create({
@@ -248,7 +278,7 @@ export async function criarRegistro(entrada: unknown): Promise<ResultadoRegistro
       });
 
       await gravarIndice(tx, registro.id, dados, gravacao, true);
-      await aoCadastrar(tx, entidadeId, gravacao.lista_campo, [{ ...registro, dados, destinoPorCampo }]);
+      await aoCadastrar(tx, entidadeId, lista_campo, [{ ...registro, dados, destinoPorCampo }]);
     });
   } catch (erro) {
     if (violouChaveEstrangeira(erro)) return { erro: DESTINO_SUMIU };
@@ -262,28 +292,57 @@ export async function criarRegistro(entrada: unknown): Promise<ResultadoRegistro
 }
 
 /**
- * Salva a edição de um registro. O formulário é só uma "lente": só os campos que ele mostra
+ * Salva a edição de um registro pelo formulário, que é só uma "lente": só os campos que ele mostra
  * mudam; os demais valores — inclusive de campos ocultos — e os vínculos de relacionamentos
  * fora do formulário são preservados. Numa linha criada por um fluxo, as colunas trazidas da origem
  * não mudam aqui.
  */
 export async function editarRegistro(entrada: unknown): Promise<ResultadoRegistro> {
+  const resultado = edicaoRegistroSchema.safeParse(entrada);
+
+  return resultado.success ? gravarEdicao(resultado.data) : { erro: 'Dados inválidos.' };
+}
+
+/**
+ * Salva uma célula da tabela. Só ela é conferida e gravada: o que o registro já tinha a corrigir em
+ * outras colunas continua apontado, sem impedir esta alteração.
+ *
+ * Devolve a linha atualizada em vez de recarregar a tela: um registro que deixou de atender ao
+ * filtro não some enquanto a pessoa ainda edita (ver `useEdicaoTabela`).
+ */
+export async function editarCelula(entrada: unknown): Promise<ResultadoRegistro> {
+  const resultado = edicaoCelulaSchema.safeParse(entrada);
+
+  if (!resultado.success) return { erro: 'Dados inválidos.' };
+
+  const { chave, valor, ...edicao } = resultado.data;
+
+  return gravarEdicao({ ...edicao, valorPorChave: { [chave]: valor } }, chave);
+}
+
+/** @param chaveCelula A única coluna que muda, na edição pela tabela; `null` = os campos do formulário. */
+async function gravarEdicao(
+  { Registro_id, Formulario_id, valorPorChave, vistoPorChave }: z.output<typeof edicaoRegistroSchema>,
+  chaveCelula: string | null = null
+): Promise<ResultadoRegistro> {
   const usuario = await verificarSessao();
 
   if (!usuario) return { erro: 'Sua sessão expirou. Entre novamente.' };
 
-  const resultado = edicaoRegistroSchema.safeParse(entrada);
-  const registroId = resultado.success ? parseId(resultado.data.Registro_id) : null;
-
-  if (!resultado.success || !registroId) return { erro: 'Dados inválidos.' };
-
-  const registro = await prisma.registro.findUnique({ where: { id: registroId }, select: { Entidade_id: true } });
+  const registroId = parseId(Registro_id);
+  const registro = registroId ? await prisma.registro.findUnique({ where: { id: registroId }, select: { Entidade_id: true } }) : null;
   const acesso = registro ? await acessoEntidade(registro.Entidade_id, usuario.id) : null;
 
   // Inexistente e sem acesso respondem igual, para não revelar quais registros existem.
-  if (!registro || !acesso || !podeUsarFormulario(acesso, parseId(resultado.data.Formulario_id))) return { erro: SEM_PERMISSAO };
+  if (!registroId || !registro || !acesso || !podeUsarFormulario(acesso, parseId(Formulario_id))) return { erro: SEM_PERMISSAO };
 
   const entidadeId = registro.Entidade_id;
+
+  async function carregarAtual() {
+    const lista_campo = filtrarCampo(acesso!, await listarCampo(entidadeId));
+
+    return carregarRegistro(entidadeId, registroId!, lista_campo, filtrarLayout(acesso!, await listarLayout(entidadeId, lista_campo)));
+  }
 
   try {
     await emTransacao(async (tx) => {
@@ -299,13 +358,18 @@ export async function editarRegistro(entrada: unknown): Promise<ResultadoRegistr
       });
       const configuracao = recebimento && lerConfiguracaoFluxo(recebimento.fluxo.configuracao);
       const lista_chave_travada = configuracao ? listarChaveTravada(configuracao) : [];
-      const { valorPorChave, vistoPorChave } = resultado.data;
-      const gravacao = await validarGravacao(tx, entidadeId, resultado.data.Formulario_id, valorPorChave, {
+      const lista_campo = await listarCampo(entidadeId, tx);
+      // As colunas que só mudam pela origem do fluxo ficam de fora.
+      const lista_regra = (await listarRegra(tx, acesso, entidadeId, Formulario_id, chaveCelula !== null, lista_campo)).filter(
+        ({ chave }) => !lista_chave_travada.includes(chave) && (chaveCelula === null || chave === chaveCelula)
+      );
+
+      if (chaveCelula !== null && !lista_regra.length) throw new ErroIntegridade('Esta coluna não pode mais ser alterada aqui. Recarregue a página.');
+
+      const gravacao = await validarGravacao(tx, lista_campo, lista_regra, valorPorChave, {
         ...anterior,
         lista_dia: [hoje(salvo.criado_em), hoje(salvo.atualizado_em)],
-        lista_chave_travada,
       });
-      const { lista_campo } = gravacao;
 
       if (configuracao) {
         const lista_chave = listarChaveAcompanhada(configuracao);
@@ -333,18 +397,16 @@ export async function editarRegistro(entrada: unknown): Promise<ResultadoRegistr
     });
   } catch (erro) {
     if (erro instanceof ErroVisto) {
-      atualizarTela(acesso.areaId, entidadeId);
+      if (chaveCelula === null) atualizarTela(acesso.areaId, entidadeId);
 
-      return {
-        erro: erro.message,
-        erroPorChave: erro.erroPorChave,
-        registro: await carregarRegistro(entidadeId, registroId, filtrarCampo(acesso, await listarCampo(entidadeId))),
-      };
+      return { erro: erro.message, erroPorChave: erro.erroPorChave, registro: await carregarAtual() };
     }
     if (violouChaveEstrangeira(erro)) return { erro: DESTINO_SUMIU };
 
     return respostaErro(erro, 'Não foi possível salvar o registro. Tente novamente.');
   }
+
+  if (chaveCelula !== null) return { ok: true, registro: await carregarAtual() };
 
   atualizarTela(acesso.areaId, entidadeId);
 

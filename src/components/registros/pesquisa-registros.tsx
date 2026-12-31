@@ -27,12 +27,14 @@ type Props = {
   /** Já escolhidos, no modo múltiplo. */
   lista_selecionado?: RelacionamentoTabela[];
   aoEscolher: (lista_escolhido: RelacionamentoTabela[]) => void;
+  /** Mostra "Deixar vazio" na janela, no modo de um registro só. */
+  aoLimpar?: () => void;
 };
 
 type Sucesso = Exclude<ResultadoPesquisa, { erro: string }>;
 
 /** Janela de pesquisa de registros de outra entidade, com paginação no banco. */
-export function PesquisaRegistros({ aberto, aoFechar, chave, formulario, titulo, multiplo, lista_selecionado = [], aoEscolher }: Props) {
+export function PesquisaRegistros({ aberto, aoFechar, chave, formulario, titulo, multiplo, lista_selecionado = [], aoEscolher, aoLimpar }: Props) {
   return (
     <Dialog open={aberto} onOpenChange={(abrir) => !abrir && aoFechar()}>
       <DialogContent className="grid max-h-[calc(100dvh-2rem)] grid-rows-[auto_auto_1fr_auto] sm:max-w-3xl">
@@ -45,6 +47,7 @@ export function PesquisaRegistros({ aberto, aoFechar, chave, formulario, titulo,
             multiplo={multiplo}
             lista_selecionado={lista_selecionado}
             aoEscolher={aoEscolher}
+            aoLimpar={aoLimpar}
             aoFechar={aoFechar}
           />
         )}
@@ -60,6 +63,7 @@ function Conteudo({
   multiplo,
   lista_selecionado,
   aoEscolher,
+  aoLimpar,
   aoFechar,
 }: Omit<Props, 'aberto'> & { lista_selecionado: RelacionamentoTabela[] }) {
   const [termo, setTermo] = useState('');
@@ -229,6 +233,16 @@ function Conteudo({
             </>
           )}
         </nav>
+        {aoLimpar && (
+          <Button
+            variant="outline"
+            onClick={() => {
+              aoLimpar();
+              aoFechar();
+            }}>
+            Deixar vazio
+          </Button>
+        )}
         {multiplo && (
           <div className="flex gap-2">
             <Button variant="outline" onClick={aoFechar}>

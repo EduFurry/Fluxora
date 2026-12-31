@@ -184,6 +184,13 @@ export function layoutPadrao(lista_campo: CampoEntidade[]): LayoutPreenchimento 
   };
 }
 
+/** Campos que não estão em nenhum formulário: na tabela, quem usa todos os formulários também os altera. Valem só as regras da entidade. */
+export function listarCampoAvulso(lista_campo: CampoEntidade[], lista_layout: LayoutPreenchimento[]): CampoPreenchimento[] {
+  const lista_chave = new Set(lista_layout.flatMap((layout) => layout.lista_linha.flat().map((campo) => campo.chave)));
+
+  return lista_campo.filter((campo) => !lista_chave.has(campo.chave)).map((campo) => paraPreenchimento(campo));
+}
+
 const selecaoFormulario = {
   id: true,
   nome: true,

@@ -505,9 +505,14 @@ async function montarLinha(
   return lista_linha;
 }
 
-/** Uma linha da tabela com os valores de agora, ou `null` se o registro não existe mais. Sem as pendências. */
-export async function carregarRegistro(entidadeId: bigint, registroId: bigint, lista_campo: CampoEntidade[]): Promise<RegistroTabela | null> {
-  const [registro] = await montarLinha([registroId], lista_campo, [], await listarFluxoEntidade(entidadeId));
+/** Uma linha da tabela com os valores e as pendências de agora, ou `null` se o registro não existe mais. */
+export async function carregarRegistro(
+  entidadeId: bigint,
+  registroId: bigint,
+  lista_campo: CampoEntidade[],
+  lista_layout: LayoutPreenchimento[]
+): Promise<RegistroTabela | null> {
+  const [registro] = await montarLinha([registroId], lista_campo, lista_layout, await listarFluxoEntidade(entidadeId));
 
   return registro ?? null;
 }

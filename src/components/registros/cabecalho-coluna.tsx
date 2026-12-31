@@ -20,6 +20,8 @@ import { ArrowDownIcon, ArrowUpDownIcon, ArrowUpIcon, ChevronDownIcon, Columns3I
 type Props = {
   coluna: { chave: string; nome: string; tipo: TipoCampo };
   aDireita: boolean;
+  /** Marca com * o que é obrigatório na linha nova da tabela. */
+  obrigatorio?: boolean;
   ordem: Ordem | null;
   aoOrdenar: (ordem: Ordem | null) => void;
   podeOcultar: boolean;
@@ -27,7 +29,7 @@ type Props = {
 };
 
 /** Cabeçalho de coluna: clicar no nome ordena (crescente → decrescente → ordem original); a seta abre as opções. */
-export function CabecalhoColuna({ coluna, aDireita, ordem, aoOrdenar, podeOcultar, aoOcultar }: Props) {
+export function CabecalhoColuna({ coluna, aDireita, obrigatorio, ordem, aoOrdenar, podeOcultar, aoOcultar }: Props) {
   const sentido = ordem?.chave === coluna.chave ? ordem.sentido : null;
   const rotulo = rotuloSentido(coluna.tipo);
   const proximo: Sentido | null = sentido === null ? 'crescente' : sentido === 'crescente' ? 'decrescente' : null;
@@ -44,6 +46,7 @@ export function CabecalhoColuna({ coluna, aDireita, ordem, aoOrdenar, podeOculta
           onClick={() => ordenar(proximo)}
           title={proximo ? `Ordenar: ${rotulo[proximo]}` : 'Voltar à ordem original'}>
           {coluna.nome}
+          {obrigatorio && <span className="text-destructive">*</span>}
           <Icone className={cn('size-3.5', !sentido && 'opacity-30 group-hover/ordenar:opacity-100')} />
         </Button>
         <DropdownMenu>
