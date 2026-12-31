@@ -204,17 +204,20 @@ src/
   lib/
     schemas/         # validações zod
     acesso.ts        # permissões por área, entidade e formulário
-    fluxos.ts        # fluxos: criar as linhas e acompanhar a origem
+    calculos.ts      # colunas calculadas: as contas de um registro
+    fluxos.ts        # o que muda em outras entidades: linhas dos fluxos e totais
     integridade.ts   # transações, travas e checagem de referências
     limite-login.ts  # limite de tentativas de login
+    notificacoes.ts  # avisos do que acontece nas entidades e nos fluxos
     session.ts       # sessão e cookie
+    somas.ts         # colunas calculadas: somas de outra entidade
 ```
 
 ## Modelo de dados
 
 - **Definição dos dados:**
   - `entidade`;
-  - `campo_entidade`, em que a `chave` UUID identifica o campo.
+  - `campo_entidade`, em que a `chave` UUID identifica o campo e a `configuracao` guarda formato, opções e cálculo.
 - **Apresentação:**
   - `formulario`;
   - `campo_formulario`, que guarda rótulo, linha, ordem e largura.
@@ -225,6 +228,10 @@ src/
 - **Fluxos entre entidades:**
   - `fluxo`, com as duas entidades e a configuração;
   - `fluxo_registro`, que liga cada registro da origem à linha dele no destino.
+- **Notificações:**
+  - `regra_notificacao`, com o que avisa em cada entidade;
+  - `notificacao`, com o que aconteceu e até quando guardar;
+  - `leitura_notificacao`, com quem já viu.
 - **Acesso:**
   - `espaco_trabalho`;
   - `membro_espaco`;

@@ -31,7 +31,7 @@ import {
 } from '@dnd-kit/core';
 import { arrayMove, rectSortingStrategy, SortableContext, sortableKeyboardCoordinates, useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { AlertTriangleIcon, GripVerticalIcon, LoaderCircle, MousePointerClickIcon, PlusIcon, RowsIcon, XIcon } from 'lucide-react';
+import { AlertTriangleIcon, CalculatorIcon, GripVerticalIcon, LoaderCircle, MousePointerClickIcon, PlusIcon, RowsIcon, XIcon } from 'lucide-react';
 import Link from 'next/link';
 import { useId, useMemo, useState, useTransition } from 'react';
 import { toast } from 'sonner';
@@ -41,6 +41,8 @@ export type CampoDisponivel = {
   nome: string;
   tipo: TipoCampo;
   obrigatorio: boolean;
+  /** O valor sai de uma conta: no formulário, só pode ser lido. */
+  calculado: boolean;
   destino: string | null;
   formato: FormatoCampo;
   /** Atributos do objeto que podem ser usados em regras (só em relacionamentos). */
@@ -569,7 +571,14 @@ function CampoNoFormulario({
         {(campo.obrigatorio || item.obrigatorio) && <span className="text-destructive text-sm leading-snug">*</span>}
       </div>
 
-      <PreviaCampo tipo={campo.tipo} placeholder={item.placeholder} destino={campo.destino} formato={campo.formato} padrao={item.padrao} />
+      <PreviaCampo
+        tipo={campo.tipo}
+        placeholder={item.placeholder}
+        destino={campo.destino}
+        formato={campo.formato}
+        padrao={item.padrao}
+        calculado={campo.calculado}
+      />
       {item.descricao.trim() && <p className="text-muted-foreground text-xs wrap-break-word">{item.descricao}</p>}
     </div>
   );
@@ -663,10 +672,16 @@ function PainelPropriedades({
         <Input id="prop-rotulo" value={item.rotulo} onChange={(e) => aoAlterar({ rotulo: e.target.value })} placeholder={campo.nome} maxLength={150} />
       </div>
 
-      <div className="grid gap-2">
-        <Label htmlFor="prop-placeholder">Texto de exemplo (placeholder)</Label>
-        <Input id="prop-placeholder" value={item.placeholder} onChange={(e) => aoAlterar({ placeholder: e.target.value })} maxLength={255} />
-      </div>
+      {campo.calculado ? (
+        <p className="bg-muted/60 text-muted-foreground flex items-start gap-2 rounded-lg p-2.5 text-xs">
+          <CalculatorIcon className="mt-0.5 size-3.5 shrink-0" />O valor é calculado: neste formulário ele só aparece, ninguém o preenche.
+        </p>
+      ) : (
+        <div className="grid gap-2">
+          <Label htmlFor="prop-placeholder">Texto de exemplo (placeholder)</Label>
+          <Input id="prop-placeholder" value={item.placeholder} onChange={(e) => aoAlterar({ placeholder: e.target.value })} maxLength={255} />
+        </div>
+      )}
 
       <div className="grid gap-2">
         <Label htmlFor="prop-descricao">Texto de ajuda</Label>
@@ -685,21 +700,25 @@ function PainelPropriedades({
         <SeletorLargura largura={item.largura} espacoLivre={espacoLivre} aoAlterar={(largura) => aoAlterar({ largura })} />
       </div>
 
-      <Label className="flex items-start gap-2 font-normal">
-        <Checkbox
-          checked={campo.obrigatorio || item.obrigatorio}
-          onCheckedChange={(marcado) => aoAlterar({ obrigatorio: marcado })}
-          disabled={campo.obrigatorio}
-          className="mt-0.5"
-        />
-        <span>
-          Obrigatório neste formulário
-          {campo.obrigatorio && <span className="text-muted-foreground block text-xs">Definido como obrigatório na entidade.</span>}
-        </span>
-      </Label>
+      {!campo.calculado && (
+        <>
+          <Label className="flex items-start gap-2 font-normal">
+            <Checkbox
+              checked={campo.obrigatorio || item.obrigatorio}
+              onCheckedChange={(marcado) => aoAlterar({ obrigatorio: marcado })}
+              disabled={campo.obrigatorio}
+              className="mt-0.5"
+            />
+            <span>
+              Obrigatório neste formulário
+              {campo.obrigatorio && <span className="text-muted-foreground block text-xs">Definido como obrigatório na entidade.</span>}
+            </span>
+          </Label>
 
-      <ValorPadrao campo={campo} item={item} aoAlterar={aoAlterar} />
-      <RegrasCampo campo={campo} item={item} aoAlterar={aoAlterar} />
+          <ValorPadrao campo={campo} item={item} aoAlterar={aoAlterar} />
+          <RegrasCampo campo={campo} item={item} aoAlterar={aoAlterar} />
+        </>
+      )}
 
       <Button type="button" variant="destructive" size="sm" onClick={aoRemover}>
         <XIcon />

@@ -1,9 +1,12 @@
 'use client';
 
+import { nomearOpcao } from '@/components/registros/bandeira';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import type { Cor } from '@/lib/schemas/cores';
 
 type Props<T extends string> = {
-  lista_item: { valor: T; rotulo: string }[];
+  /** `cor`: a da bandeira que aparece antes do texto. */
+  lista_item: { valor: T; rotulo: string; cor?: Cor }[];
   valor: T | null;
   aoEscolher: (valor: T) => void;
   /** Nome acessível do campo. */
@@ -18,7 +21,7 @@ type Props<T extends string> = {
 export function Escolha<T extends string>({ lista_item, valor, aoEscolher, rotulo, placeholder, tamanho = 'sm', desabilitado, className }: Props<T>) {
   return (
     <Select
-      items={lista_item.map((item) => ({ value: item.valor, label: item.rotulo }))}
+      items={lista_item.map((item) => ({ value: item.valor, label: nomearOpcao(item) }))}
       value={valor}
       onValueChange={(novo) => novo !== null && aoEscolher(novo as T)}
       disabled={desabilitado}>
@@ -28,7 +31,7 @@ export function Escolha<T extends string>({ lista_item, valor, aoEscolher, rotul
       <SelectContent>
         {lista_item.map((item) => (
           <SelectItem key={item.valor} value={item.valor}>
-            {item.rotulo}
+            {nomearOpcao(item)}
           </SelectItem>
         ))}
       </SelectContent>

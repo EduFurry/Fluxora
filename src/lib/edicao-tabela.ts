@@ -21,13 +21,15 @@ export type CampoTabela = CampoPreenchimento & { formulario: string | null };
  * - os que só estão em outro formulário dela, com as regras de valor de lá. Deixá-los vazios é
  *   permitido, porque o formulário em uso não os pede;
  * - os avulsos, que não estão em nenhum formulário.
+ *
+ * Um campo calculado que está num formulário só aparece nele: na tabela, ninguém o altera.
  */
 export function listarCampoTabela(layout: LayoutPreenchimento, lista_layout: LayoutPreenchimento[], lista_avulso: CampoPreenchimento[]): CampoTabela[] {
   const campoPorChave = new Map<string, CampoTabela>();
 
   for (const item of [layout, ...lista_layout])
     for (const campo of item.lista_linha.flat())
-      if (!campoPorChave.has(campo.chave))
+      if (!campo.calculado && !campoPorChave.has(campo.chave))
         campoPorChave.set(campo.chave, { ...campo, formulario: item.id, obrigatorio: campo.obrigatorio && item.id === layout.id });
 
   return [...campoPorChave.values(), ...lista_avulso.map((campo) => ({ ...campo, formulario: null }))];

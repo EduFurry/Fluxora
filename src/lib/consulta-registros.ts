@@ -11,7 +11,7 @@ import { type Banco, caminhoCampo } from '@/lib/integridade';
 import { prisma } from '@/lib/prisma';
 import { type CampoEntidade, chaveExibicao, lerDados, listarLayout, rotuloRegistro } from '@/lib/registros';
 import { ehData, ehNumerico } from '@/lib/schemas/entidades';
-import { type CondicaoFiltro, ehColunaSistema, type Filtro, type PeriodoFiltro, sanitizarFiltro } from '@/lib/schemas/filtros';
+import { type CondicaoFiltro, ehColunaSistema, type Filtro, filtroCondicao, listarIdFiltro, type PeriodoFiltro, sanitizarFiltro } from '@/lib/schemas/filtros';
 import type { RegraFormatacao } from '@/lib/schemas/formatacao';
 import { pendenciaRegistro } from '@/lib/schemas/registros';
 import type { Selecao } from '@/lib/schemas/selecao';
@@ -164,6 +164,8 @@ function sqlFiltro(entidadeId: bigint, filtro: Filtro, lista_campo: CampoEntidad
     if (campo) lista_parte.push(sqlCondicao(condicao, campo));
   }
 
+  if (filtro.registros) lista_parte.push(Prisma.sql`r.id IN (${Prisma.join(listarIdFiltro(filtro).map(BigInt))})`);
+
   return Prisma.join(lista_parte, ' AND ');
 }
 
@@ -261,7 +263,7 @@ const usaIndice = (campo: CampoEntidade | undefined, op: CondicaoFiltro['op']) =
 export async function estimarFiltro(entidadeId: bigint, lista_campo: CampoEntidade[], filtro: Filtro, lista_layout: LayoutPreenchimento[]) {
   // O período de cadastro tem índice: os registros fora dele nem são lidos.
   const periodo = filtro.periodo?.coluna === 'criado_em' ? filtro.periodo : null;
-  const where = sqlFiltro(entidadeId, { periodo, condicoes: [], pendencias: null }, lista_campo);
+  const where = sqlFiltro(entidadeId, { ...filtroCondicao([]), periodo, registros: filtro.registros }, lista_campo);
   const [contagem] = await prisma.$queryRaw<{ total: unknown }[]>`SELECT COUNT(*) AS total FROM registro r WHERE ${where}`;
   const total = Number(String(contagem?.total ?? 0));
 

@@ -1,7 +1,7 @@
 import { FluxoForm } from '@/components/fluxos/fluxo-form';
 import { PageHeader } from '@/components/page-header';
 import { papelArea } from '@/lib/acesso';
-import { carregarFluxo, listarEntidadeFluxo, listarParFluxo } from '@/lib/construtor-fluxo';
+import { carregarFluxo, listarEntidadeFluxo, listarParFluxo, listarParSoma } from '@/lib/construtor-fluxo';
 import { exigirSessao } from '@/lib/dal';
 import { prisma } from '@/lib/prisma';
 import { parseId } from '@/lib/schemas/comum';
@@ -18,11 +18,12 @@ export default async function Page({ params }: { params: Promise<{ id: string; f
   // Só o dono altera a estrutura da área.
   if ((await papelArea(areaId, usuario.id)) !== 'dono') notFound();
 
-  const [area, fluxo, lista_entidade, lista_par] = await Promise.all([
+  const [area, fluxo, lista_entidade, lista_par, lista_soma] = await Promise.all([
     prisma.espaco_trabalho.findUniqueOrThrow({ where: { id: areaId }, select: { nome: true } }),
     carregarFluxo(fluxoId, usuario.id),
     listarEntidadeFluxo(usuario.id),
     listarParFluxo(usuario.id),
+    listarParSoma(usuario.id),
   ]);
 
   if (!fluxo) notFound();
@@ -47,7 +48,7 @@ export default async function Page({ params }: { params: Promise<{ id: string; f
             {nome}. {fluxo.totalLinha.toLocaleString('pt-BR')} {fluxo.totalLinha === 1 ? 'linha criada' : 'linhas criadas'} até agora.
           </p>
         </div>
-        <FluxoForm areaId={areaId.toString()} lista_entidade={lista_entidade} lista_par={lista_par} fluxo={fluxo} />
+        <FluxoForm areaId={areaId.toString()} lista_entidade={lista_entidade} lista_par={lista_par} lista_soma={lista_soma} fluxo={fluxo} />
       </div>
     </>
   );

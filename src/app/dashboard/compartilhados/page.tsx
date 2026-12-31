@@ -93,6 +93,7 @@ export default async function Page() {
                   nome={nome}
                   detalhe={`${entidade.nome} · de ${entidade.espaco_trabalho.criador.nome}`}
                   selo={ROTULO_PERMISSAO.edicao}
+                  entidadeId={entidade.id}
                 />
               ))}
             </div>
@@ -111,6 +112,7 @@ export default async function Page() {
                   nome={entidade.nome}
                   detalhe={`de ${entidade.espaco_trabalho.criador.nome}`}
                   selo={ROTULO_PERMISSAO.leitura}
+                  entidadeId={entidade.id}
                 />
               ))}
               {lista_objeto.map((entidade) => (
@@ -121,6 +123,7 @@ export default async function Page() {
                   nome={entidade.nome}
                   detalhe={`Usada em um formulário · de ${entidade.espaco_trabalho.criador.nome}`}
                   selo={ROTULO_PERMISSAO.leitura}
+                  entidadeId={entidade.id}
                 />
               ))}
             </div>

@@ -1,4 +1,5 @@
 import { dataValida, lerNumero } from '@/lib/formatos';
+import { CLASSE_COR, LISTA_COR } from '@/lib/schemas/cores';
 import { ehData, ehNumerico, ehOpcao, type FormatoCampo, type TipoCampo } from '@/lib/schemas/entidades';
 import { comparavel } from '@/lib/texto';
 import { z } from 'zod';
@@ -8,42 +9,6 @@ import { z } from 'zod';
  * vermelho". O dono da entidade define; vale para todos. Na mesma coluna vale a primeira regra
  * satisfeita, na ordem da lista.
  */
-
-export const LISTA_COR = ['vermelho', 'laranja', 'amarelo', 'verde', 'azul', 'roxo', 'cinza'] as const;
-
-export type CorFormatacao = (typeof LISTA_COR)[number];
-
-export const ROTULO_COR: Record<CorFormatacao, string> = {
-  vermelho: 'Vermelho',
-  laranja: 'Laranja',
-  amarelo: 'Amarelo',
-  verde: 'Verde',
-  azul: 'Azul',
-  roxo: 'Roxo',
-  cinza: 'Cinza',
-};
-
-/** Fundo + texto de cada cor (escritas por extenso para o Tailwind encontrá-las). */
-export const CLASSE_COR: Record<CorFormatacao, string> = {
-  vermelho: 'bg-red-100 text-red-900 dark:bg-red-950/70 dark:text-red-200',
-  laranja: 'bg-orange-100 text-orange-900 dark:bg-orange-950/70 dark:text-orange-200',
-  amarelo: 'bg-yellow-100 text-yellow-900 dark:bg-yellow-950/70 dark:text-yellow-200',
-  verde: 'bg-green-100 text-green-900 dark:bg-green-950/70 dark:text-green-200',
-  azul: 'bg-blue-100 text-blue-900 dark:bg-blue-950/70 dark:text-blue-200',
-  roxo: 'bg-purple-100 text-purple-900 dark:bg-purple-950/70 dark:text-purple-200',
-  cinza: 'bg-zinc-200 text-zinc-800 dark:bg-zinc-800 dark:text-zinc-200',
-};
-
-/** As mesmas cores (tema claro) para a exportação em Excel: fundo e texto, em RGB. */
-export const COR_EXCEL: Record<CorFormatacao, { fundo: string; texto: string }> = {
-  vermelho: { fundo: 'FEE2E2', texto: '7F1D1D' },
-  laranja: { fundo: 'FFEDD5', texto: '7C2D12' },
-  amarelo: { fundo: 'FEF9C3', texto: '713F12' },
-  verde: { fundo: 'DCFCE7', texto: '14532D' },
-  azul: { fundo: 'DBEAFE', texto: '1E3A8A' },
-  roxo: { fundo: 'F3E8FF', texto: '581C87' },
-  cinza: { fundo: 'E4E4E7', texto: '27272A' },
-};
 
 export const LISTA_OPERADOR_FORMATACAO = [
   'maior',
@@ -116,16 +81,19 @@ export const regraFormatacaoSchema = z.object({
 
 export type RegraFormatacao = z.infer<typeof regraFormatacaoSchema>;
 
+/** Só a condição, sem a aparência. As colunas calculadas usam as mesmas (`src/lib/calculos.ts`). */
+type Condicao = Pick<RegraFormatacao, 'operador' | 'valor' | 'valor2'>;
+
 export const listaRegraSchema = z.array(regraFormatacaoSchema).max(MAXIMO_REGRA, `Máximo de ${MAXIMO_REGRA} regras.`);
 
 /**
  * Confere os valores da regra para o tipo da coluna e devolve a regra normalizada
  * (números com ponto, sem valores sobrando), ou a mensagem do problema.
  */
-export function normalizarRegra(
-  regra: RegraFormatacao,
+export function normalizarRegra<R extends Condicao>(
+  regra: R,
   { tipo, nome: coluna, formato }: { tipo: TipoCampo; nome: string; formato: FormatoCampo }
-): { regra: RegraFormatacao } | { erro: string } {
+): { regra: R } | { erro: string } {
   if (!OPERADOR_FORMATACAO_POR_TIPO[tipo].includes(regra.operador)) return { erro: `A condição escolhida não vale para a coluna "${coluna}".` };
 
   const quantos = totalValorOperador(regra.operador);
@@ -154,7 +122,7 @@ export function normalizarRegra(
  * A regra vale para este valor? `valor` é o conteúdo da célula (o nome exibido, nos
  * relacionamentos; a chave da opção, nas listas de opções); `hojeTexto` é a data de hoje em `AAAA-MM-DD`.
  */
-export function regraSatisfeita(regra: RegraFormatacao, tipo: TipoCampo, valor: unknown, hojeTexto: string): boolean {
+export function regraSatisfeita(regra: Condicao, tipo: TipoCampo, valor: unknown, hojeTexto: string): boolean {
   const vazio = valor === null || valor === undefined || valor === '';
 
   if (regra.operador === 'vazio') return vazio;

@@ -3,8 +3,9 @@
 import type { Prisma } from '@/../prisma/prisma/client';
 import type { EstadoAcao } from '@/app/actions/areas';
 import { acessoEntidade, papelArea } from '@/lib/acesso';
+import { normalizarCondicao } from '@/lib/calculos';
 import { verificarSessao } from '@/lib/dal';
-import { aoRenomearOpcao, bloqueioFluxo, conferirEstrutura } from '@/lib/fluxos';
+import { aoRenomearOpcao, bloqueioEntidade, conferirEstrutura, recalcular } from '@/lib/fluxos';
 import { apagarIndice, type CampoIndexavel, refazerIndice } from '@/lib/indices';
 import {
   conflitoConcorrencia,
@@ -20,43 +21,134 @@ import {
   violouChaveEstrangeira,
 } from '@/lib/integridade';
 import { prisma } from '@/lib/prisma';
+import { type Calculo, lerCalculo } from '@/lib/schemas/calculos';
 import { parseId } from '@/lib/schemas/comum';
 import {
   aceitaIndice,
+  type CampoInformado,
   edicaoEntidadeSchema,
   ehNumerico,
-  type FormatoCampo,
+  ehOpcao,
   lerFormato,
   novaEntidadeSchema,
   type TipoCampo,
   tipoCompativel,
 } from '@/lib/schemas/entidades';
+import { conferirSoma, listarEntidadeSomada } from '@/lib/somas';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { randomUUID } from 'node:crypto';
 
 const SEM_PERMISSAO = 'Você não tem permissão para alterar esta entidade.';
-/** Refazer os índices de uma entidade grande pode levar mais que os 5 s padrão de uma transação. */
+/** Refazer os índices ou os cálculos de uma entidade grande pode levar mais que os 5 s padrão de uma transação. */
 const TEMPO_LIMITE = { tempoLimite: 120_000 };
 const TELA_DESATUALIZADA = 'A entidade foi alterada em outra tela. Recarregue a página e tente de novo.';
 
-type ConfiguracaoInformada = { tipo: TipoCampo; formato: Pick<FormatoCampo, 'casas' | 'moeda'>; lista_opcao: { chave?: string | null; rotulo: string }[] };
-
 /**
- * O que vai para `configuracao`: formato, nos tipos numéricos; opções (chave → texto), nas listas de opções.
+ * Como cada campo fica gravado, na ordem de `lista_campo`. Campos e opções novos ganham a chave aqui; os
+ * que já existem mantêm a sua. As condições dos campos calculados, que na tela citam campos e opções
+ * pelo `uid`, passam a citar as chaves.
  *
- * @param rotuloAtual Opções já salvas: só elas mantêm a chave. As demais ganham uma, gerada aqui.
+ * Um campo calculado nunca é obrigatório nem único: ninguém o preenche.
+ *
+ * @param atualPorId Os campos como estão salvos, na edição.
+ * @throws ErroIntegridade se alguma condição estiver incompleta ou não servir para a coluna.
  */
-function configuracaoCampo({ tipo, formato, lista_opcao }: ConfiguracaoInformada, rotuloAtual: FormatoCampo['rotuloPorOpcao'] = {}) {
-  if (ehNumerico(tipo)) return JSON.stringify({ casas: formato.casas, moeda: formato.moeda });
-  if (tipo !== 'opcao') return null;
+function montarDefinicao(lista_campo: CampoInformado[], atualPorId = new Map<string, { chave: string; configuracao: string | null }>()) {
+  const chavePorUid = new Map<string, string>();
+  const lembrar = (uid: string | null | undefined, chave: string) => {
+    if (uid) chavePorUid.set(uid, chave);
 
-  const rotuloPorOpcao = Object.fromEntries(
-    lista_opcao.map(({ chave, rotulo }) => [chave && Object.hasOwn(rotuloAtual, chave) ? chave : randomUUID(), rotulo])
-  );
+    return chave;
+  };
+  const lista_coluna = lista_campo.map(({ id, uid, nome, tipo, formato, lista_opcao, calculo }) => {
+    const atual = id ? atualPorId.get(id) : undefined;
+    const rotuloAtual = lerFormato(atual?.configuracao ?? null).rotuloPorOpcao;
+    const lista_opcao_salva = lista_opcao.map((opcao) => ({
+      ...opcao,
+      chave: lembrar(opcao.uid, opcao.chave && Object.hasOwn(rotuloAtual, opcao.chave) ? opcao.chave : randomUUID()),
+    }));
+    const servePara = calculo?.tipo === 'soma' ? ehNumerico(tipo) : tipo === 'opcao';
 
-  return JSON.stringify({ rotuloPorOpcao });
+    return {
+      nome,
+      tipo,
+      chave: lembrar(uid, atual?.chave ?? randomUUID()),
+      formato: {
+        casas: formato.casas,
+        moeda: formato.moeda,
+        rotuloPorOpcao: Object.fromEntries(lista_opcao_salva.map(({ chave, rotulo }) => [chave, rotulo])),
+        corPorOpcao: Object.fromEntries(lista_opcao_salva.flatMap(({ chave, cor }) => (cor ? [[chave, cor]] : []))),
+      },
+      calculo: calculo && servePara ? calculo : null,
+    };
+  });
+
+  function montarCalculo({ nome, formato, calculo }: (typeof lista_coluna)[number]): Calculo | null {
+    if (calculo?.tipo !== 'condicao') return calculo;
+
+    const recusar = (problema: string): never => {
+      throw new ErroIntegridade(`No cálculo de "${nome}": ${problema}`);
+    };
+    const buscarOpcao = (uid: string) => {
+      const opcao = chavePorUid.get(uid);
+
+      return ehOpcao(formato, opcao) ? opcao : recusar('escolha a opção que aparece em cada caso.');
+    };
+
+    if (!calculo.lista_caso.length) recusar('adicione pelo menos um caso.');
+
+    return {
+      tipo: 'condicao',
+      lista_caso: calculo.lista_caso.map((caso) => {
+        const opcao = buscarOpcao(caso.opcao);
+
+        if (!caso.lista_condicao.length) recusar(`diga quando a opção "${formato.rotuloPorOpcao[opcao]}" aparece.`);
+
+        return {
+          opcao,
+          lista_condicao: caso.lista_condicao.map((condicao) => {
+            const chave = chavePorUid.get(condicao.chave) ?? '';
+            const ehLista = lista_coluna.find((coluna) => coluna.chave === chave)?.tipo === 'opcao';
+            const resultado = normalizarCondicao(
+              {
+                ...condicao,
+                chave,
+                valor: ehLista ? chavePorUid.get(condicao.valor ?? '') : condicao.valor,
+                // Uma coluna que não existe mais continua citada, para ser recusada em vez de virar um valor vazio.
+                coluna: condicao.coluna && (chavePorUid.get(condicao.coluna) ?? condicao.coluna),
+              },
+              lista_coluna
+            );
+
+            return 'erro' in resultado ? recusar(resultado.erro) : resultado.condicao;
+          }),
+        };
+      }),
+      senao: calculo.senao && buscarOpcao(calculo.senao),
+    };
+  }
+
+  return lista_coluna.map((coluna, ordem) => {
+    const { nome, tipo, chave, formato } = coluna;
+    const { casas, moeda, rotuloPorOpcao, corPorOpcao } = formato;
+    const calculo = montarCalculo(coluna);
+    const configuracao = ehNumerico(tipo) ? { casas, moeda } : tipo === 'opcao' ? { rotuloPorOpcao, corPorOpcao } : null;
+
+    return {
+      nome,
+      chave,
+      tipo,
+      obrigatorio: lista_campo[ordem].obrigatorio && !calculo,
+      unico: lista_campo[ordem].unico && aceitaIndice(tipo) && !calculo,
+      indexado: lista_campo[ordem].indexado && aceitaIndice(tipo),
+      configuracao: configuracao && JSON.stringify(calculo ? { ...configuracao, calculo } : configuracao),
+      ordem,
+    };
+  });
 }
+
+const textoCalculo = (configuracao: string | null) => JSON.stringify(lerCalculo(configuracao));
 
 /** O texto de alguma opção que continua na lista mudou? */
 function renomeouOpcao(antes: string | null, depois: string | null) {
@@ -65,20 +157,16 @@ function renomeouOpcao(antes: string | null, depois: string | null) {
   return Object.entries(lerFormato(antes).rotuloPorOpcao).some(([chave, rotulo]) => Object.hasOwn(rotuloNovo, chave) && rotuloNovo[chave] !== rotulo);
 }
 
-/** Unicidade e índice, descartados nos tipos que não os aceitam. */
-const indiceCampo = ({ tipo, unico, indexado }: { tipo: TipoCampo; unico: boolean; indexado: boolean }) => ({
-  unico: unico && aceitaIndice(tipo),
-  indexado: indexado && aceitaIndice(tipo),
-});
-
-type CampoInformado = { tipo: string; Entidade_destino_id?: string | null };
-
 /**
  * Destinos dos campos de relacionamento: só entidades de áreas do mesmo dono.
  *
  * @returns Os destinos convertidos (na ordem dos campos; `null` nos campos simples), ou `null` se algum for inválido.
  */
-async function validarDestino(lista_campo: CampoInformado[], donoId: bigint, db: Prisma.TransactionClient | typeof prisma = prisma) {
+async function validarDestino(
+  lista_campo: Pick<CampoInformado, 'tipo' | 'Entidade_destino_id'>[],
+  donoId: bigint,
+  db: Prisma.TransactionClient | typeof prisma = prisma
+) {
   const lista_destino = lista_campo.map((campo) => (campo.tipo === 'relacionamento' ? parseId(campo.Entidade_destino_id) : null));
 
   if (lista_destino.some((destino, i) => lista_campo[i].tipo === 'relacionamento' && !destino)) return null;
@@ -101,7 +189,8 @@ async function validarDestino(lista_campo: CampoInformado[], donoId: bigint, db:
  * - só o dono da área cria entidades nela;
  * - o nome da entidade não se repete na mesma área;
  * - cada campo recebe um UUID como chave (identidade imutável, independente do nome);
- * - campos de relacionamento só podem apontar para entidades de áreas do mesmo dono.
+ * - campos de relacionamento só podem apontar para entidades de áreas do mesmo dono;
+ * - um campo ainda não pode somar registros de outra entidade: nenhum objeto aponta para esta.
  */
 export async function criarEntidade(dados: unknown): Promise<EstadoAcao> {
   const usuario = await verificarSessao();
@@ -125,6 +214,9 @@ export async function criarEntidade(dados: unknown): Promise<EstadoAcao> {
 
   if (existente) return { erro: `Já existe uma entidade chamada "${nome}" nesta área.` };
 
+  if (lista_campo.some((campo) => campo.calculo?.tipo === 'soma'))
+    return { erro: 'Uma entidade nova ainda não tem o que somar. Crie-a, aponte os registros da outra para ela e depois edite este campo.' };
+
   try {
     await prisma.entidade.create({
       data: {
@@ -132,21 +224,12 @@ export async function criarEntidade(dados: unknown): Promise<EstadoAcao> {
         nome,
         descricao,
         Usuario_criador_id: usuario.id,
-        lista_campo: {
-          create: lista_campo.map((campo, ordem) => ({
-            nome: campo.nome,
-            chave: randomUUID(),
-            tipo: campo.tipo,
-            obrigatorio: campo.obrigatorio,
-            ...indiceCampo(campo),
-            configuracao: configuracaoCampo(campo),
-            Entidade_destino_id: lista_destino[ordem],
-            ordem,
-          })),
-        },
+        lista_campo: { create: montarDefinicao(lista_campo).map((definicao, i) => ({ ...definicao, Entidade_destino_id: lista_destino[i] })) },
       },
     });
   } catch (erro) {
+    if (erro instanceof ErroIntegridade) return { erro: erro.message };
+
     return { erro: violouChaveEstrangeira(erro) ? 'Uma das entidades relacionadas não existe mais.' : 'Não foi possível criar a entidade. Tente novamente.' };
   }
 
@@ -182,9 +265,11 @@ async function incluirCampoFormulario(tx: Prisma.TransactionClient, entidadeId: 
  * - O tipo de um campo com valores, e o destino de um relacionamento com vínculos, não mudam.
  *   Exceção: número, moeda e percentual trocam entre si (o valor guardado é o mesmo número).
  * - Renomear ou reordenar opções é livre: os registros guardam a chave da opção. Uma opção em uso não é removida.
+ * - Mudar a conta de um campo calculado a refaz em todos os registros. Um campo com valores preenchidos não vira
+ *   calculado; o caminho contrário é livre, e os últimos valores ficam.
  * - Mudar "único" ou "indexado" refaz os índices do campo. Um campo com valores repetidos não vira único.
  * - Campo que passa a ser obrigatório entra nos formulários que ainda não o têm.
- * - Um campo usado por um fluxo não pode ser excluído, mudar de tipo nem perder a opção que o fluxo usa.
+ * - Um campo usado por um fluxo, ou por uma soma de outra entidade, não pode ser excluído nem mudar de tipo.
  *
  * Tudo numa transação com a entidade travada em modo exclusivo: nenhuma gravação de
  * registro acontece no meio da mudança.
@@ -204,7 +289,15 @@ export async function editarEntidade(entidadeIdTexto: unknown, dados: unknown): 
   const { nome, descricao, lista_campo, lista_excluir } = resultado.data;
 
   try {
+    const lista_id_somada = await listarEntidadeSomada(
+      prisma,
+      usuario.id,
+      lista_campo.map((campo) => campo.calculo)
+    );
+
     await emTransacao(async (tx) => {
+      // Antes desta, como nas gravações: quem soma vem depois de quem é somado.
+      for (const id of lista_id_somada) await travarEntidade(tx, id, 'exclusiva');
       if (!(await travarEntidade(tx, entidadeId, 'exclusiva'))) throw new ErroIntegridade(SEM_PERMISSAO);
 
       const lista_campo_atual = await tx.campo_entidade.findMany({
@@ -236,16 +329,9 @@ export async function editarEntidade(entidadeIdTexto: unknown, dados: unknown): 
 
       if (!lista_destino) throw new ErroIntegridade('Uma das entidades relacionadas não existe ou não pertence a você.');
 
-      /** Como cada campo fica, na ordem de `lista_campo`. Montado uma vez só: as opções novas ganham a chave aqui. */
-      const lista_definicao = lista_campo.map((campo, ordem) => ({
-        nome: campo.nome,
-        tipo: campo.tipo,
-        obrigatorio: campo.obrigatorio,
-        ...indiceCampo(campo),
-        configuracao: configuracaoCampo(campo, campo.id ? lerFormato(visivelPorId.get(campo.id)!.configuracao).rotuloPorOpcao : {}),
-        Entidade_destino_id: lista_destino[ordem],
-        ordem,
-      }));
+      /** Montada uma vez só: os campos e as opções novos ganham a chave aqui. */
+      const lista_definicao = montarDefinicao(lista_campo, visivelPorId).map((definicao, i) => ({ ...definicao, Entidade_destino_id: lista_destino[i] }));
+      const lista_calculo = lista_definicao.map(({ configuracao }) => lerCalculo(configuracao));
       const definicaoPorId = new Map(lista_campo.flatMap((campo, i) => (campo.id ? [[campo.id, lista_definicao[i]] as const] : [])));
 
       await conferirEstrutura(
@@ -253,12 +339,19 @@ export async function editarEntidade(entidadeIdTexto: unknown, dados: unknown): 
         entidadeId,
         new Map(lista_campo_atual.map((atual) => [atual.chave, { atual, novo: definicaoPorId.get(atual.id.toString()) ?? null }]))
       );
+      await conferirSoma(
+        tx,
+        entidadeId,
+        usuario.id,
+        lista_campo.map((campo, i) => ({ nome: campo.nome, calculo: lista_calculo[i] }))
+      );
 
       // Mudanças que exigem campo sem valores.
       const mudaTipo = (i: number) => !tipoCompativel(visivelPorId.get(lista_campo[i].id!)!.tipo as TipoCampo, lista_campo[i].tipo);
       const mudaDestino = (i: number) =>
         lista_campo[i].tipo === 'relacionamento' && visivelPorId.get(lista_campo[i].id!)!.Entidade_destino_id !== lista_destino[i];
-      const lista_sensivel = lista_campo.flatMap((campo, i) => (campo.id && (mudaTipo(i) || mudaDestino(i)) ? [i] : []));
+      const viraCalculo = (i: number) => !!lista_calculo[i] && !lerCalculo(visivelPorId.get(lista_campo[i].id!)!.configuracao);
+      const lista_sensivel = lista_campo.flatMap((campo, i) => (campo.id && (mudaTipo(i) || mudaDestino(i) || viraCalculo(i)) ? [i] : []));
       const lista_id_preenchido = await listarCampoPreenchido(
         tx,
         entidadeId,
@@ -271,10 +364,14 @@ export async function editarEntidade(entidadeIdTexto: unknown, dados: unknown): 
         if (!lista_id_preenchido.has(atual.id)) continue;
         if (mudaTipo(i)) throw new ErroIntegridade(`O tipo do campo "${atual.nome}" não pode mudar: já há registros com valor nele.`);
         if (mudaDestino(i)) throw new ErroIntegridade(`A entidade relacionada do campo "${atual.nome}" não pode mudar: já há vínculos nele.`);
+        if (viraCalculo(i))
+          throw new ErroIntegridade(
+            `O campo "${atual.nome}" não pode ser calculado: os valores já preenchidos nele se perderiam. Crie um campo novo para o cálculo.`
+          );
       }
 
-      // Opções que saem da lista: só as que nenhum registro usa.
-      for (const campo of lista_campo) {
+      // Opções que saem da lista: só as que nenhum registro usa. Num campo calculado, a conta é refeita sem elas logo abaixo.
+      for (const [i, campo] of lista_campo.entries()) {
         const atual = campo.id ? visivelPorId.get(campo.id)! : null;
 
         if (atual?.tipo !== 'opcao' || campo.tipo !== 'opcao') continue;
@@ -282,7 +379,7 @@ export async function editarEntidade(entidadeIdTexto: unknown, dados: unknown): 
         const { rotuloPorOpcao } = lerFormato(atual.configuracao);
         const lista_mantida = new Set(campo.lista_opcao.map((opcao) => opcao.chave));
         const lista_removida = Object.keys(rotuloPorOpcao).filter((chave) => !lista_mantida.has(chave));
-        const [emUso] = await listarUsoOpcao(tx, entidadeId, atual.chave, lista_removida);
+        const [emUso] = lista_calculo[i] ? [] : await listarUsoOpcao(tx, entidadeId, atual.chave, lista_removida);
 
         if (emUso)
           throw new ErroIntegridade(
@@ -317,21 +414,20 @@ export async function editarEntidade(entidadeIdTexto: unknown, dados: unknown): 
       const lista_chave_renomeada: string[] = [];
 
       for (const [ordem, campo] of lista_campo.entries()) {
-        const definicao = lista_definicao[ordem];
+        // A chave de um campo que já existe nunca é alterada.
+        const { chave, ...definicao } = lista_definicao[ordem];
 
         if (campo.id) {
           const atual = visivelPorId.get(campo.id)!;
 
-          // A chave nunca é alterada aqui.
           await tx.campo_entidade.update({ where: { id: atual.id }, data: definicao });
-          if (campo.obrigatorio && !atual.obrigatorio) lista_id_obrigatorio.push(atual.id);
-          if (definicao.unico !== atual.unico || definicao.indexado !== atual.indexado)
-            lista_campo_reindexar.push({ ...definicao, id: atual.id, chave: atual.chave });
-          if (campo.tipo === 'opcao' && renomeouOpcao(atual.configuracao, definicao.configuracao)) lista_chave_renomeada.push(atual.chave);
+          if (definicao.obrigatorio && !atual.obrigatorio) lista_id_obrigatorio.push(atual.id);
+          if (definicao.unico !== atual.unico || definicao.indexado !== atual.indexado) lista_campo_reindexar.push({ ...definicao, id: atual.id, chave });
+          if (campo.tipo === 'opcao' && renomeouOpcao(atual.configuracao, definicao.configuracao)) lista_chave_renomeada.push(chave);
         } else {
-          const criado = await tx.campo_entidade.create({ data: { ...definicao, Entidade_id: entidadeId, chave: randomUUID() }, select: { id: true } });
+          const criado = await tx.campo_entidade.create({ data: { ...definicao, Entidade_id: entidadeId, chave }, select: { id: true } });
 
-          if (campo.obrigatorio) lista_id_obrigatorio.push(criado.id);
+          if (definicao.obrigatorio) lista_id_obrigatorio.push(criado.id);
         }
       }
 
@@ -339,8 +435,15 @@ export async function editarEntidade(entidadeIdTexto: unknown, dados: unknown): 
 
       if (lista_id_obrigatorio.length) await incluirCampoFormulario(tx, entidadeId, lista_id_obrigatorio);
 
+      // Muda sempre a linha da entidade (`atualizado_em`): uma gravação que começou com a estrutura antiga é repetida pelo banco.
       await tx.entidade.update({ where: { id: entidadeId }, data: { nome, descricao } });
       await aoRenomearOpcao(tx, entidadeId, lista_chave_renomeada);
+
+      const mudouCalculo = lista_calculo.some(
+        (calculo, i) => calculo && JSON.stringify(calculo) !== textoCalculo(visivelPorId.get(lista_campo[i].id ?? '')?.configuracao ?? null)
+      );
+
+      if (mudouCalculo) await recalcular(tx, entidadeId);
     }, TEMPO_LIMITE);
   } catch (erro) {
     if (erro instanceof ErroIntegridade) return { erro: erro.message };
@@ -359,7 +462,8 @@ export async function editarEntidade(entidadeIdTexto: unknown, dados: unknown): 
  *
  * - Recusada enquanto registros de OUTRAS entidades apontarem para registros dela
  *   (todos os vínculos contam, inclusive de campos ocultos).
- * - Recusada enquanto um fluxo passar por ela, ou usar um campo de outra entidade que aponta para ela.
+ * - Recusada enquanto um fluxo passar por ela, ou usar um campo de outra entidade que aponta para ela, e
+ *   enquanto uma coluna de outra entidade somar os registros dela.
  * - Sem vínculos, os campos de outras entidades que apontam para ela ficam ocultos e sem
  *   destino: ninguém fica apontando para uma entidade que não existe.
  * - As chaves estrangeiras RESTRICT garantem a regra mesmo com gravações simultâneas.
@@ -384,15 +488,15 @@ export async function excluirEntidade(entidadeIdTexto: unknown): Promise<EstadoA
 
       if (lista_referencia.length) throw new ErroIntegridade(bloqueio(descreverReferencia(lista_referencia)));
 
-      const motivoFluxo = await bloqueioFluxo(tx, entidadeId);
+      const motivo = await bloqueioEntidade(tx, entidadeId);
 
-      if (motivoFluxo) throw new ErroIntegridade(motivoFluxo);
+      if (motivo) throw new ErroIntegridade(motivo);
 
       const lista_campo_referencia = await listarCampoReferencia(tx, entidadeId);
       const lista_id_referencia = lista_campo_referencia.map((campo) => campo.id);
 
       for (const [id, lista_campo] of Map.groupBy(lista_campo_referencia, (campo) => campo.Entidade_id))
-        await conferirEstrutura(tx, id, new Map(lista_campo.map((atual) => [atual.chave, { atual, novo: null }])));
+        await conferirEstrutura(tx, id, new Map(lista_campo.map((atual) => [atual.chave, { atual, novo: null }])), entidadeId);
 
       if (lista_id_referencia.length) {
         await tx.campo_entidade.updateMany({ where: { id: { in: lista_id_referencia }, excluido_em: null }, data: { excluido_em: new Date() } });

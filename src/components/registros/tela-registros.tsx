@@ -1,6 +1,10 @@
 'use client';
 
 import { criarRegistro, editarRegistro, excluirRegistro, type ResultadoRegistro } from '@/app/actions/registros';
+import { FaixaNotificacao, reunirAviso } from '@/components/notificacoes/aviso-tabela';
+import { useNotificacao } from '@/components/notificacoes/provedor';
+import { RegrasEntidade } from '@/components/notificacoes/regras-entidade';
+import type { LoteNotificacao } from '@/components/notificacoes/tipos';
 import { formatarCelula, valorCelula } from '@/components/registros/celulas';
 import { EntradaCampo } from '@/components/registros/entrada-campo';
 import { FiltrosRegistros } from '@/components/registros/filtros-registros';
@@ -27,10 +31,12 @@ import type { EscopoFiltro, FiltroTela } from '@/lib/filtro-tela';
 import { filtroPadrao, filtroPendencia, mesmoFiltro, PARAMETRO_FILTRO, type Filtro } from '@/lib/schemas/filtros';
 import type { RegraFormatacao } from '@/lib/schemas/formatacao';
 import { CLASSE_LARGURA } from '@/lib/schemas/formularios';
+import type { RegraNotificacao } from '@/lib/schemas/notificacoes';
 import { erroPorCampo, listarDiaEdicao, montarSchemaRegistro, type EntradaPorChave } from '@/lib/schemas/registros';
 import { padraoParaEntrada } from '@/lib/schemas/regras';
 import { cn } from '@/lib/utils_shadcn';
 import {
+  CalculatorIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   DatabaseIcon,
@@ -71,6 +77,10 @@ type Props = {
   /** Nomes dos registros escolhidos nos filtros "é um de", por ID. */
   rotuloPorId: Record<string, string>;
   lista_regra: RegraFormatacao[];
+  /** O que avisa quem vê a entidade, e os nomes dos registros escolhidos nas condições. Só para o dono. */
+  notificacao: { lista_regra: RegraNotificacao[]; nomePorId: Record<string, string> } | null;
+  /** O que a pessoa ainda não viu aqui. */
+  naoVista: LoteNotificacao;
   /** Registros a corrigir em cada formulário (`chaveLayout`); `null` = entidade grande demais para contar. */
   totalPendenciaPorLayout: Record<string, number> | null;
   /** Fluxos que passam pela entidade: que colunas vêm prontas de outra, e para onde os registros vão. */
@@ -118,6 +128,8 @@ export function TelaRegistros({
   filtro,
   rotuloPorId,
   lista_regra,
+  notificacao,
+  naoVista,
   totalPendenciaPorLayout,
   fluxo,
   momento,
@@ -152,6 +164,8 @@ export function TelaRegistros({
   /** Levar o foco ao primeiro campo quando terminar de salvar. */
   const focarDepois = useRef(false);
   const edicao = useEdicaoTabela(lista_coluna, lista_registro, layout?.id ?? null);
+  const { foiVista } = useNotificacao();
+  const avisoPorRegistro = useMemo(() => reunirAviso(naoVista.lista_notificacao.filter((item) => !foiVista(item))), [naoVista.lista_notificacao, foiVista]);
   const router = useRouter();
   const caminho = usePathname();
   const parametro = useSearchParams();
@@ -245,7 +259,8 @@ export function TelaRegistros({
 
   // A tabela usa os rótulos e a ordem do formulário escolhido; campos fora dele vêm no fim, com o nome da entidade.
   const lista_coluna_tabela = useMemo(() => {
-    if (!layout) return lista_coluna;
+    // O layout padrão não traz as colunas calculadas: seguir a ordem dele as jogaria para o fim.
+    if (!layout?.id) return lista_coluna;
 
     const lista_campo = layout.lista_linha.flat();
     const lista_chave = new Set(lista_campo.map((campo) => campo.chave));
@@ -264,7 +279,9 @@ export function TelaRegistros({
   );
 
   /** Por que uma célula só pode ser lida, ou `null`. */
-  function bloqueio(registro: RegistroTabela, { chave, nome }: ColunaTabela) {
+  function bloqueio(registro: RegistroTabela, { chave, nome, calculado }: ColunaTabela) {
+    if (calculado) return `"${nome}" é calculada: muda sozinha, conforme os outros valores.`;
+
     const origem = registro.fluxo ? fluxo.lista_entrada.find((item) => item.id === registro.fluxo) : undefined;
 
     if (origem?.lista_chave.includes(chave)) return `"${nome}" vem de ${origem.nome} e só muda lá.`;
@@ -346,7 +363,9 @@ export function TelaRegistros({
   function salvar() {
     if (!layout || salvando) return;
 
-    const lista_campo = naTabela ? [...campoPorChave.values()] : layout.lista_linha.flat().filter((campo) => !entrada?.lista_chave.includes(campo.chave));
+    const lista_campo = naTabela
+      ? [...campoPorChave.values()]
+      : layout.lista_linha.flat().filter((campo) => !campo.calculado && !entrada?.lista_chave.includes(campo.chave));
     const valorFormulario = Object.fromEntries(lista_campo.map((campo) => [campo.chave, valorPorChave[campo.chave]]));
     const listarDia = listarDiaEdicao(valorFormulario, emEdicao && valorRegistro(lista_coluna, emEdicao), emEdicao?.lista_dia ?? []);
     const validacao = montarSchemaRegistro(lista_campo, listarDia).safeParse(valorFormulario);
@@ -465,7 +484,7 @@ export function TelaRegistros({
               // Mesma grade do construtor: o que se monta lá é o que aparece aqui.
               <div key={indice} className="grid grid-cols-1 gap-3 md:grid-cols-12">
                 {linha.map((campo) =>
-                  emEdicao && entrada?.lista_chave.includes(campo.chave) ? (
+                  campo.calculado || (emEdicao && entrada?.lista_chave.includes(campo.chave)) ? (
                     <CampoTravado key={campo.campoId} campo={campo} registro={emEdicao} erro={erroPorChave[campo.chave]} />
                   ) : (
                     <CampoEntrada
@@ -535,9 +554,22 @@ export function TelaRegistros({
                 {filtro.pendencias && <XIcon />}
               </Button>
             )}
+            {notificacao && (
+              <RegrasEntidade areaId={areaId} entidadeId={entidadeId} lista_coluna={lista_coluna} lista_entrada={fluxo.lista_entrada} {...notificacao} />
+            )}
             {dono && <FormatacaoColunas entidadeId={entidadeId} lista_coluna={lista_coluna} lista_regra={lista_regra} />}
           </div>
         </div>
+
+        <FaixaNotificacao
+          entidadeId={entidadeId}
+          lista_notificacao={naoVista.lista_notificacao}
+          mais={naoVista.proxima !== null}
+          filtro={filtro}
+          ocupado={consultando}
+          aoFiltrar={(novo) => consultar({ filtro: novo })}
+          aoAtualizar={edicao.atualizar}
+        />
 
         <FiltrosRegistros
           key={JSON.stringify(filtro)}
@@ -566,6 +598,7 @@ export function TelaRegistros({
             lista_coluna={lista_coluna_tabela}
             lista_registro={lista_registro}
             lista_regra={lista_regra}
+            avisoPorRegistro={avisoPorRegistro}
             formulario={formularioAtual}
             selecionado={emEdicao?.id ?? null}
             aoSelecionar={mostrarFormulario ? editar : undefined}
@@ -680,9 +713,18 @@ function SituacaoEdicao({ edicao: { alteradoPorId, rascunhoPorCelula, atualizar 
   );
 }
 
-/** Coluna que vem de outra entidade por um fluxo: aqui ela só é lida, e acompanha a origem. */
-function CampoTravado({ campo, registro, erro }: { campo: CampoPreenchimento; registro: RegistroTabela; erro?: string }) {
+/** Campo que aqui só é lido: vem de outra entidade por um fluxo, e acompanha a origem, ou é calculado. */
+function CampoTravado({
+  campo,
+  registro,
+  erro,
+}: {
+  campo: CampoPreenchimento;
+  /** `null` = ainda não foi cadastrado. */ registro: RegistroTabela | null;
+  erro?: string;
+}) {
   const id = `campo-${campo.campoId}`;
+  const Icone = campo.calculado ? CalculatorIcon : LockIcon;
 
   return (
     <div className={cn('grid min-w-0 content-start gap-1.5', CLASSE_LARGURA[campo.largura])} role="group" aria-labelledby={id}>
@@ -694,12 +736,18 @@ function CampoTravado({ campo, registro, erro }: { campo: CampoPreenchimento; re
           'bg-muted/60 flex min-h-8 items-center gap-2 rounded-lg border border-dashed px-2.5 py-1 text-sm',
           erro && 'border-destructive bg-destructive/5'
         )}>
-        <LockIcon className="text-muted-foreground size-3.5 shrink-0" aria-label="Só leitura" />
-        <span className="min-w-0 wrap-break-word whitespace-pre-wrap">
-          {formatarCelula(campo.tipo === 'relacionamento' ? 'texto' : campo.tipo, valorCelula({ ...campo, nome: campo.rotulo }, registro), campo.formato)}
-        </span>
+        <Icone className="text-muted-foreground size-3.5 shrink-0" aria-label={campo.calculado ? 'Calculado' : 'Só leitura'} />
+        {registro ? (
+          <span className="min-w-0 wrap-break-word whitespace-pre-wrap">
+            {formatarCelula(campo.tipo === 'relacionamento' ? 'texto' : campo.tipo, valorCelula({ ...campo, nome: campo.rotulo }, registro), campo.formato)}
+          </span>
+        ) : (
+          <span className="text-muted-foreground">Calculado ao cadastrar</span>
+        )}
       </div>
-      {erro && <p className="text-destructive text-xs wrap-break-word">{erro}</p>}
+      {(erro || campo.descricao) && (
+        <p className={cn('text-xs wrap-break-word', erro ? 'text-destructive' : 'text-muted-foreground')}>{erro || campo.descricao}</p>
+      )}
     </div>
   );
 }

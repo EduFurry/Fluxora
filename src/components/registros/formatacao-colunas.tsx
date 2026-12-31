@@ -7,15 +7,13 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { CLASSE_COR, LISTA_COR, ROTULO_COR } from '@/lib/schemas/cores';
 import { ehData, ehNumerico, listarOpcao } from '@/lib/schemas/entidades';
 import {
-  CLASSE_COR,
-  LISTA_COR,
   MAXIMO_REGRA,
   normalizarRegra,
   OPERADOR_FORMATACAO_POR_TIPO,
   type RegraFormatacao,
-  ROTULO_COR,
   ROTULO_OPERADOR_FORMATACAO,
   totalValorOperador,
 } from '@/lib/schemas/formatacao';

@@ -49,18 +49,23 @@ function montarCampoFormulario(lista_linha: FormularioValidado['lista_linha'], l
   const campoPorId = new Map(lista_campo.map((campo) => [campo.id.toString(), campo]));
 
   return lista_linha.flatMap((lista_item, linha) =>
-    lista_item.map((campo, ordem) => ({
-      Campo_entidade_id: BigInt(campo.Campo_entidade_id),
-      rotulo: campo.rotulo,
-      placeholder: campo.placeholder,
-      descricao: campo.descricao,
-      // NULL herda da entidade; true exige só neste formulário. Nunca afrouxa a regra da entidade.
-      obrigatorio: campoPorId.get(campo.Campo_entidade_id)!.obrigatorio || !campo.obrigatorio ? null : true,
-      configuracao: montarConfiguracao(campoPorId.get(campo.Campo_entidade_id)!, campo.config),
-      linha,
-      ordem,
-      largura: campo.largura,
-    }))
+    lista_item.map((item, ordem) => {
+      const campo = campoPorId.get(item.Campo_entidade_id)!;
+
+      return {
+        Campo_entidade_id: campo.id,
+        rotulo: item.rotulo,
+        placeholder: item.placeholder,
+        descricao: item.descricao,
+        // NULL herda da entidade; true exige só neste formulário. Nunca afrouxa a regra da entidade.
+        obrigatorio: campo.calculo || campo.obrigatorio || !item.obrigatorio ? null : true,
+        // Um campo calculado só aparece no formulário: não há valor a conferir nem a sugerir.
+        configuracao: campo.calculo ? null : montarConfiguracao(campo, item.config),
+        linha,
+        ordem,
+        largura: item.largura,
+      };
+    })
   );
 }
 

@@ -5,6 +5,8 @@ import type { RegraCampo } from '@/lib/schemas/registros';
 /** Campo como aparece no formulário de preenchimento (regra + apresentação). */
 export type CampoPreenchimento = RegraCampo & {
   campoId: string;
+  /** O valor sai de uma conta: aparece, mas ninguém o altera. */
+  calculado: boolean;
   largura: Largura;
   placeholder: string;
   descricao: string;
@@ -21,7 +23,14 @@ export type LayoutPreenchimento = { id: string | null; nome: string; descricao: 
 /** Identifica o formulário na tela e no filtro de pendências. */
 export const chaveLayout = (layout: Pick<LayoutPreenchimento, 'id'>) => layout.id ?? 'padrao';
 
-export type ColunaTabela = { chave: string; nome: string; tipo: TipoCampo; formato: FormatoCampo };
+export type ColunaTabela = {
+  chave: string;
+  nome: string;
+  tipo: TipoCampo;
+  formato: FormatoCampo;
+  /** O valor sai de uma conta. Informado só na tabela de registros, onde as células podem ser alteradas. */
+  calculado?: boolean;
+};
 
 export type RelacionamentoTabela = { id: string; rotulo: string };
 

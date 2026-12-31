@@ -36,19 +36,51 @@ export function conflitoConcorrencia(erro: unknown) {
   return code === 'P2034' || ['1020', '1213', '1205'].includes(String(meta?.code)) || /Code: `(1020|1213|1205)`/.test(String(message));
 }
 
+/** Registros que cada transação disputa com outras, com a vez em que ela os travou: quem foi travado junto tem a mesma (ver {@link disputar}). */
+const vezPorTransacao = new WeakMap<Prisma.TransactionClient, Map<bigint, number>>();
+
 /**
- * Executa uma transação interativa, repetindo-a (até 3 vezes) quando o banco a aborta por
+ * Avisa que a transação vai travar estes registros para mudá-los, e que outras gravações podem querer os
+ * mesmos: vários pagamentos da mesma dívida, por exemplo. Se ela perder a disputa, a repetição os trava
+ * logo no começo: espera a vez na fila, em vez de refazer tudo e perder de novo para a próxima que chegar.
+ */
+export function disputar(tx: Prisma.TransactionClient, lista_id: bigint[]) {
+  const vezPorRegistro = vezPorTransacao.get(tx);
+  const vez = vezPorRegistro?.size ?? 0;
+
+  for (const id of lista_id) if (!vezPorRegistro?.has(id)) vezPorRegistro?.set(id, vez);
+}
+
+/**
+ * Executa uma transação interativa, repetindo-a (até 5 vezes ao todo) quando o banco a aborta por
  * conflito com outra gravação simultânea. Na repetição, as verificações enxergam o estado novo.
  */
 export async function emTransacao<T>(
   operacao: (tx: Prisma.TransactionClient) => Promise<T>,
-  { tentativas = 3, tempoLimite }: { tentativas?: number; /** ms; o padrão do Prisma é 5 s. */ tempoLimite?: number } = {}
+  { tentativas = 5, tempoLimite }: { tentativas?: number; /** ms; o padrão do Prisma é 5 s. */ tempoLimite?: number } = {}
 ): Promise<T> {
+  /** O que as tentativas anteriores disputaram. */
+  const vezPorRegistro = new Map<bigint, number>();
+
+  async function executar(tx: Prisma.TransactionClient) {
+    // Antes de qualquer leitura: o que a operação ler depois já é o atual. E na mesma ordem de antes, que é a de quem
+    // está na primeira tentativa: travando ao contrário (o cliente antes da dívida), um esperaria pelo outro.
+    for (const lista_id of Map.groupBy(vezPorRegistro.keys(), (id) => vezPorRegistro.get(id)).values())
+      for (const pedaco of emPedaco(lista_id)) await tx.$queryRaw`SELECT id FROM registro WHERE id IN (${Prisma.join(pedaco)}) ORDER BY id FOR UPDATE`;
+
+    vezPorTransacao.set(tx, vezPorRegistro);
+
+    return operacao(tx);
+  }
+
   for (let tentativa = 1; ; tentativa++) {
     try {
-      return await prisma.$transaction(operacao, tempoLimite ? { timeout: tempoLimite } : undefined);
+      return await prisma.$transaction(executar, tempoLimite ? { timeout: tempoLimite } : undefined);
     } catch (erro) {
       if (tentativa >= tentativas || !conflitoConcorrencia(erro)) throw erro;
+
+      // Um instante ao acaso: quem colidiu não volta junto, e a outra gravação tem tempo de terminar.
+      await new Promise((resolve) => setTimeout(resolve, Math.random() * 30 * tentativa));
     }
   }
 }
@@ -239,17 +271,6 @@ export async function listarVinculoRecebido(tx: Prisma.TransactionClient, entida
   }
 
   return lista_vinculo;
-}
-
-/**
- * Apaga registros de uma entidade. Vínculos vindos da própria entidade (inclusive de um registro
- * para si mesmo) saem junto: o campo fica vazio em quem apontava para eles.
- */
-export async function apagarRegistro(tx: Prisma.TransactionClient, entidadeId: bigint, lista_id: bigint[]) {
-  for (const pedaco of emPedaco(lista_id)) {
-    await tx.registro_relacionamento.deleteMany({ where: { Registro_destino_id: { in: pedaco }, campo_entidade: { Entidade_id: entidadeId } } });
-    await tx.registro.deleteMany({ where: { id: { in: pedaco }, Entidade_id: entidadeId } });
-  }
 }
 
 /** "1 registro de Venda aponta" / "3 registros de Venda e 1 registro de Pedido apontam". */

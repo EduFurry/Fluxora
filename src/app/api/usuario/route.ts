@@ -1,9 +1,11 @@
 import { gerarHash, verificarSenha } from '@/lib/argon';
 import { esquecerRecusa, JANELA_TENTATIVA, loginBloqueado, naFila, registrarRecusa } from '@/lib/limite-login';
+import { limparNotificacao } from '@/lib/notificacoes';
 import { prisma } from '@/lib/prisma';
 import { lerIp, lerJson } from '@/lib/requisicao';
 import { type LoginInput, loginSchema } from '@/lib/schemas/auth';
 import { criarSessao } from '@/lib/session';
+import { after } from 'next/server';
 
 /** Cabem o maior e-mail e a maior senha aceitos, mesmo com cada caractere escapado (`\u00e1`). */
 const TAMANHO_MAXIMO = 16 * 1024;
@@ -37,6 +39,8 @@ async function entrar({ email, senha }: LoginInput, ip: string | null) {
 
   await esquecerRecusa(email, ip);
   await criarSessao(usuario.id);
+  // Depois da resposta: quem entra não espera pela limpeza.
+  after(limparNotificacao);
 
   return Response.json({ msg: 'Login realizado com sucesso.' });
 }

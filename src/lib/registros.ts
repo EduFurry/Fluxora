@@ -2,9 +2,12 @@ import 'server-only';
 
 import type { Prisma } from '@/../prisma/prisma/client';
 import type { CampoPreenchimento, LayoutPreenchimento } from '@/components/registros/tipos';
-import type { Banco } from '@/lib/integridade';
+import { montarTesteCondicao } from '@/lib/filtro-tela';
+import { type Banco, disputar } from '@/lib/integridade';
 import { prisma } from '@/lib/prisma';
+import { type Calculo, lerCalculo } from '@/lib/schemas/calculos';
 import { type FormatoCampo, lerFormato, type TipoCampo } from '@/lib/schemas/entidades';
+import { type CondicaoFiltro, filtroCondicao, sanitizarFiltro } from '@/lib/schemas/filtros';
 import { type Largura, TOTAL_COLUNA_GRADE } from '@/lib/schemas/formularios';
 import type { ValorRegistro } from '@/lib/schemas/registros';
 import { type Atributo, lerConfig } from '@/lib/schemas/regras';
@@ -20,6 +23,8 @@ export type CampoEntidade = {
   Entidade_destino_id: bigint | null;
   destinoNome: string | null;
   formato: FormatoCampo;
+  /** `null` = as pessoas preenchem. Só no servidor: a tela recebe apenas que a coluna é calculada. */
+  calculo: Calculo | null;
   /** Campos simples e visíveis da entidade de destino (só em relacionamentos), usados nas regras do objeto. */
   lista_atributo: Atributo[];
 };
@@ -55,6 +60,8 @@ export const lerValores = (dados: string, lista_vinculo: Vinculo[] = []): Valore
  * @returns `null` se o registro não existe mais.
  */
 export async function travarRegistro(tx: Prisma.TransactionClient, registroId: bigint): Promise<Valores | null> {
+  disputar(tx, [registroId]);
+
   const [registro] = await tx.$queryRaw<{ dados: string }[]>`SELECT dados FROM registro WHERE id = ${registroId} FOR UPDATE`;
 
   if (!registro) return null;
@@ -82,6 +89,52 @@ export function aplicarMudanca(valores: Valores, mudanca: Mudanca): Valores {
   return { dados, destinoPorCampo };
 }
 
+/** O valor da coluna é diferente nos dois momentos do registro? */
+export function testeMudou(lista_campo: CampoEntidade[], anterior: Valores, atual: Valores) {
+  const campoPorChave = new Map(lista_campo.map((campo) => [campo.chave, campo]));
+
+  return (chave: string) => {
+    const campo = campoPorChave.get(chave);
+
+    if (campo?.tipo === 'relacionamento') return anterior.destinoPorCampo.get(campo.id) !== atual.destinoPorCampo.get(campo.id);
+
+    return !!campo && (anterior.dados[chave] ?? null) !== (atual.dados[chave] ?? null);
+  };
+}
+
+/**
+ * O registro cumpre todas as condições de uma regra do dono? Se alguma deixou de valer (a coluna foi
+ * excluída ou mudou de tipo), nenhum registro cumpre: ignorá-la afrouxaria a regra.
+ */
+export function testeRegistro(lista_condicao: CondicaoFiltro[], lista_campo: CampoEntidade[]): (registro: Valores) => boolean {
+  const { condicoes: lista_valida } = sanitizarFiltro(filtroCondicao(lista_condicao), lista_campo);
+
+  if (lista_valida.length !== lista_condicao.length) return () => false;
+  if (!lista_valida.length) return () => true;
+
+  const cumpre = montarTesteCondicao(lista_valida, lista_campo);
+  const lista_objeto = lista_campo.filter((campo) => campo.tipo === 'relacionamento');
+
+  return ({ dados, destinoPorCampo }) =>
+    cumpre({
+      valorPorChave: dados,
+      relacionamentoPorChave: Object.fromEntries(
+        lista_objeto.flatMap((campo) => (destinoPorCampo.has(campo.id) ? [[campo.chave, { id: destinoPorCampo.get(campo.id)!.toString() }]] : []))
+      ),
+    });
+}
+
+/** Grava vínculos novos. O banco confere se o registro escolhido ainda existe, e para isso espera quem o estiver mudando. */
+export async function criarVinculo(tx: Prisma.TransactionClient, lista_vinculo: (Vinculo & { Registro_origem_id: bigint })[]) {
+  if (!lista_vinculo.length) return;
+
+  disputar(
+    tx,
+    lista_vinculo.map((vinculo) => vinculo.Registro_destino_id)
+  );
+  await tx.registro_relacionamento.createMany({ data: lista_vinculo });
+}
+
 /** Grava os registros escolhidos nos objetos. Só mexe no que mudou: apagar o que não existe travaria gravações vizinhas (deadlock). */
 export async function gravarVinculo(tx: Prisma.TransactionClient, registroId: bigint, anterior: Map<bigint, bigint>, atual: Map<bigint, bigint>) {
   const lista_id_antigo = [...anterior].flatMap(([campoId, destinoId]) => (atual.get(campoId) === destinoId ? [] : [campoId]));
@@ -91,7 +144,7 @@ export async function gravarVinculo(tx: Prisma.TransactionClient, registroId: bi
 
   if (lista_id_antigo.length)
     await tx.registro_relacionamento.deleteMany({ where: { Registro_origem_id: registroId, Campo_entidade_id: { in: lista_id_antigo } } });
-  if (lista_novo.length) await tx.registro_relacionamento.createMany({ data: lista_novo });
+  await criarVinculo(tx, lista_novo);
 }
 
 /** Campos de uma entidade de destino que podem ser usados em regras de objeto. */
@@ -127,6 +180,7 @@ export async function listarCampo(entidadeId: bigint, db: Banco = prisma): Promi
     ...campo,
     tipo: campo.tipo as TipoCampo,
     formato: lerFormato(configuracao),
+    calculo: lerCalculo(configuracao),
     destinoNome: entidade_destino?.nome ?? null,
     lista_atributo: campo.tipo === 'relacionamento' ? listarAtributo(entidade_destino?.lista_campo ?? []) : [],
   }));
@@ -138,6 +192,7 @@ function paraPreenchimento(campo: CampoEntidade, apresentacao: Partial<CampoPree
     chave: campo.chave,
     tipo: campo.tipo,
     rotulo: campo.nome,
+    calculado: !!campo.calculo,
     obrigatorio: campo.obrigatorio,
     formato: campo.formato,
     lista_regra: [],
@@ -153,7 +208,7 @@ function paraPreenchimento(campo: CampoEntidade, apresentacao: Partial<CampoPree
 }
 
 /**
- * Layout usado enquanto a entidade não tem formulário: todos os campos, dois por
+ * Layout usado enquanto a entidade não tem formulário: todos os campos que se preenchem, dois por
  * linha; texto longo (e quem sobrar sozinho na linha) ocupa a linha inteira.
  */
 export function layoutPadrao(lista_campo: CampoEntidade[]): LayoutPreenchimento {
@@ -162,6 +217,8 @@ export function layoutPadrao(lista_campo: CampoEntidade[]): LayoutPreenchimento 
   let ocupado = 0;
 
   for (const campo of lista_campo) {
+    if (campo.calculo) continue;
+
     const largura: Largura = campo.tipo === 'texto_longo' ? 12 : 6;
 
     if (ocupado + largura > TOTAL_COLUNA_GRADE) {
@@ -188,7 +245,7 @@ export function layoutPadrao(lista_campo: CampoEntidade[]): LayoutPreenchimento 
 export function listarCampoAvulso(lista_campo: CampoEntidade[], lista_layout: LayoutPreenchimento[]): CampoPreenchimento[] {
   const lista_chave = new Set(lista_layout.flatMap((layout) => layout.lista_linha.flat().map((campo) => campo.chave)));
 
-  return lista_campo.filter((campo) => !lista_chave.has(campo.chave)).map((campo) => paraPreenchimento(campo));
+  return lista_campo.filter((campo) => !campo.calculo && !lista_chave.has(campo.chave)).map((campo) => paraPreenchimento(campo));
 }
 
 const selecaoFormulario = {
@@ -233,9 +290,9 @@ function montarLayout(formulario: FormularioSalvo, lista_campo: CampoEntidade[])
         rotulo: item.rotulo ?? campo.nome,
         placeholder: item.placeholder ?? '',
         descricao: item.descricao ?? '',
-        // O formulário só pode endurecer a regra da entidade, nunca afrouxar.
-        obrigatorio: campo.obrigatorio || item.obrigatorio === true,
-        ...lerConfig(item.configuracao, campo),
+        // O formulário só pode endurecer a regra da entidade, nunca afrouxar. Num campo calculado não há o que preencher.
+        obrigatorio: !campo.calculo && (campo.obrigatorio || item.obrigatorio === true),
+        ...lerConfig(campo.calculo ? null : item.configuracao, campo),
         largura: item.largura as Largura,
       })
     );
@@ -267,10 +324,19 @@ export async function layoutPreenchimento(entidadeId: bigint, formularioId: bigi
 }
 
 /**
- * Campo usado para identificar os registros de cada entidade nas listas de
- * relacionamento: o primeiro campo de texto; sem nenhum, o primeiro campo simples. Listas de
- * opções ficam de fora: o texto se repete entre os registros e não identifica nenhum.
+ * Campo usado para identificar os registros de uma entidade nas listas de relacionamento e nas
+ * notificações: o primeiro campo de texto; sem nenhum, o primeiro campo simples. Listas de opções ficam
+ * de fora: o texto se repete entre os registros e não identifica nenhum.
+ *
+ * @param lista_campo Campos visíveis da entidade, na ordem definida pelo dono.
  */
+export function campoExibicao(lista_campo: { chave: string; tipo: string }[]) {
+  const lista_simples = lista_campo.filter(({ tipo }) => tipo !== 'relacionamento' && tipo !== 'opcao');
+
+  return (lista_simples.find(({ tipo }) => tipo === 'texto') ?? lista_simples[0])?.chave;
+}
+
+/** O {@link campoExibicao} de cada entidade. */
 export async function chaveExibicao(lista_id_entidade: bigint[], db: Banco = prisma): Promise<Map<bigint, string>> {
   if (!lista_id_entidade.length) return new Map();
 
@@ -279,17 +345,13 @@ export async function chaveExibicao(lista_id_entidade: bigint[], db: Banco = pri
     orderBy: [{ ordem: 'asc' }, { id: 'asc' }],
     select: { Entidade_id: true, chave: true, tipo: true },
   });
-  const chavePorEntidade = new Map<bigint, string>();
 
-  for (const campo of lista_campo) if (campo.tipo === 'texto' && !chavePorEntidade.has(campo.Entidade_id)) chavePorEntidade.set(campo.Entidade_id, campo.chave);
-  for (const campo of lista_campo) if (!chavePorEntidade.has(campo.Entidade_id)) chavePorEntidade.set(campo.Entidade_id, campo.chave);
-
-  return chavePorEntidade;
+  return new Map([...Map.groupBy(lista_campo, (campo) => campo.Entidade_id)].map(([entidadeId, lista]) => [entidadeId, campoExibicao(lista)!]));
 }
 
 /** Nome exibido de um registro: o valor do campo de exibição, ou "Registro #id". */
-export function rotuloRegistro(id: bigint, dados: string, chave: string | undefined) {
-  const valor = chave ? lerDados(dados)[chave] : null;
+export function rotuloRegistro(id: bigint, dados: string | Record<string, unknown>, chave: string | undefined) {
+  const valor = chave ? (typeof dados === 'string' ? lerDados(dados) : dados)[chave] : null;
 
   return valor === null || valor === undefined || valor === '' ? `Registro #${id}` : String(valor);
 }

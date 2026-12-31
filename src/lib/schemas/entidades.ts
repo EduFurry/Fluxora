@@ -1,4 +1,6 @@
+import { calculoSchema } from '@/lib/schemas/calculos';
 import { textoOpcional } from '@/lib/schemas/comum';
+import { type Cor, LISTA_COR } from '@/lib/schemas/cores';
 import { comparavel } from '@/lib/texto';
 import { z } from 'zod';
 
@@ -60,18 +62,25 @@ const formatoSchema = formatoNumericoSchema.extend({
    * os registros que a usam.
    */
   rotuloPorOpcao: z.record(z.string().regex(CHAVE_OPCAO), z.string()).default({}),
+  /** Bandeira de cada opção, nas que têm uma. Ausente ou ilegível não tira as opções do campo. */
+  corPorOpcao: z.record(z.string(), z.enum(LISTA_COR)).catch({}),
 });
 
 /** Como o valor é exibido. Fica em `campo_entidade.configuracao` e vale para tabela, formulários e exportação. */
 export type FormatoCampo = z.infer<typeof formatoSchema>;
 
-export const FORMATO_PADRAO: FormatoCampo = { casas: null, moeda: 'BRL', rotuloPorOpcao: {} };
+export const FORMATO_PADRAO: FormatoCampo = { casas: null, moeda: 'BRL', rotuloPorOpcao: {}, corPorOpcao: {} };
 
 /** A opção existe neste campo? */
 export const ehOpcao = (formato: FormatoCampo, chave: unknown): chave is string => typeof chave === 'string' && Object.hasOwn(formato.rotuloPorOpcao, chave);
 
+/** Cor da bandeira da opção, se ela tiver uma. */
+export const corOpcao = ({ corPorOpcao }: FormatoCampo, chave: unknown): Cor | undefined =>
+  typeof chave === 'string' && Object.hasOwn(corPorOpcao, chave) ? corPorOpcao[chave] : undefined;
+
 /** Opções do campo no formato das listas de escolha da interface. */
-export const listarOpcao = (formato: FormatoCampo) => Object.entries(formato.rotuloPorOpcao).map(([valor, rotulo]) => ({ valor, rotulo }));
+export const listarOpcao = (formato: FormatoCampo) =>
+  Object.entries(formato.rotuloPorOpcao).map(([valor, rotulo]) => ({ valor, rotulo, cor: corOpcao(formato, valor) }));
 
 export const MAXIMO_OPCAO = 50;
 
@@ -102,6 +111,8 @@ const campoSchema = z
   .object({
     /** ID do campo já existente (só na edição); ausente = campo novo. */
     id: z.string().nullish(),
+    /** Como as condições desta entrada citam o campo: um novo ainda não tem chave. */
+    uid: z.string().max(40).nullish(),
     nome: z.string('Informe o nome do campo.').trim().min(1, 'Todos os campos precisam de um nome.').max(150, 'Nome de campo muito longo (máx. 150).'),
     tipo: z.enum(LISTA_TIPO_CAMPO, 'Tipo de campo inválido.'),
     obrigatorio: z.boolean(),
@@ -115,12 +126,16 @@ const campoSchema = z
     lista_opcao: z
       .array(
         z.object({
+          uid: z.string().max(40).nullish(),
           chave: z.string().max(36).nullish(),
           rotulo: z.string().trim().min(1, 'Preencha o texto de todas as opções.').max(100, 'Opção muito longa (máx. 100 caracteres).'),
+          cor: z.enum(LISTA_COR, 'Cor inválida.').nullish(),
         })
       )
       .max(MAXIMO_OPCAO, `Máximo de ${MAXIMO_OPCAO} opções por campo.`)
       .default([]),
+    /** `null` = as pessoas preenchem o campo. As condições citam campos e opções pelo `uid`. */
+    calculo: calculoSchema.nullable().default(null),
   })
   .superRefine((campo, ctx) => {
     if (campo.tipo === 'relacionamento' && !campo.Entidade_destino_id)
@@ -134,6 +149,9 @@ const campoSchema = z
 
     if (repetida) ctx.addIssue({ code: 'custom', message: `O campo "${campo.nome}" tem mais de uma opção "${repetida.rotulo}".`, path: ['lista_opcao'] });
   });
+
+/** Um campo como a tela o envia, já conferido. */
+export type CampoInformado = z.output<typeof campoSchema>;
 
 /** Nomes repetidos entre os campos visíveis. Campos ocultos não contam: um novo campo com o mesmo nome ganha outra identidade. */
 function validarNomeUnico(entidade: { lista_campo: { nome: string }[] }, ctx: z.RefinementCtx) {

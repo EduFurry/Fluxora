@@ -63,22 +63,24 @@ model campo_formulario {
 }
 
 model entidade {
-  id                     BigInt                      @id @default(autoincrement())
-  Espaco_trabalho_id     BigInt
-  nome                   String                      @db.VarChar(150)
-  descricao              String?                     @db.Text
-  Usuario_criador_id     BigInt
-  criado_em              DateTime                    @default(now()) @db.DateTime(3)
-  atualizado_em          DateTime                    @updatedAt @db.DateTime(3)
-  lista_compartilhamento compartilhamento_entidade[]
-  lista_campo            campo_entidade[]            @relation("campo_da_entidade")
-  lista_campo_referencia campo_entidade[]            @relation("campo_destino")
-  criador                usuario                     @relation(fields: [Usuario_criador_id], references: [id], map: "fk_entidade_criador")
-  espaco_trabalho        espaco_trabalho             @relation(fields: [Espaco_trabalho_id], references: [id], onDelete: Cascade, map: "fk_entidade_espaco")
-  lista_formulario       formulario[]
-  lista_registro         registro[]
-  lista_fluxo_saida      fluxo[]                     @relation("fluxo_origem")
-  lista_fluxo_entrada    fluxo[]                     @relation("fluxo_destino")
+  id                      BigInt                      @id @default(autoincrement())
+  Espaco_trabalho_id      BigInt
+  nome                    String                      @db.VarChar(150)
+  descricao               String?                     @db.Text
+  Usuario_criador_id      BigInt
+  criado_em               DateTime                    @default(now()) @db.DateTime(3)
+  atualizado_em           DateTime                    @updatedAt @db.DateTime(3)
+  lista_compartilhamento  compartilhamento_entidade[]
+  lista_campo             campo_entidade[]            @relation("campo_da_entidade")
+  lista_campo_referencia  campo_entidade[]            @relation("campo_destino")
+  criador                 usuario                     @relation(fields: [Usuario_criador_id], references: [id], map: "fk_entidade_criador")
+  espaco_trabalho         espaco_trabalho             @relation(fields: [Espaco_trabalho_id], references: [id], onDelete: Cascade, map: "fk_entidade_espaco")
+  lista_formulario        formulario[]
+  lista_registro          registro[]
+  lista_fluxo_saida       fluxo[]                     @relation("fluxo_origem")
+  lista_fluxo_entrada     fluxo[]                     @relation("fluxo_destino")
+  lista_regra_notificacao regra_notificacao[]
+  lista_notificacao       notificacao[]
 
   @@index([Usuario_criador_id], map: "idx_entidade_criador")
   @@index([Espaco_trabalho_id], map: "idx_entidade_espaco")
@@ -149,6 +151,7 @@ model registro {
   lista_envio            fluxo_registro[]          @relation("fluxo_registro_origem")
   /// Preenchido se este registro é uma linha criada por um fluxo.
   recebimento            fluxo_registro?           @relation("fluxo_registro_destino")
+  lista_notificacao      notificacao[]
 
   @@index([Usuario_atualizador_id], map: "idx_registro_atualizador")
   @@index([Usuario_criador_id], map: "idx_registro_criador")
@@ -245,6 +248,8 @@ model usuario {
   lista_compartilhamento_entidade   compartilhamento_entidade[]
   lista_compartilhamento_formulario compartilhamento_formulario[]
   lista_interacao_area              interacao_area[]
+  lista_notificacao                 notificacao[]
+  lista_leitura_notificacao         leitura_notificacao[]
 }
 
 /// Relação pessoal do usuário com uma área, para a navegação: favorita e último acesso.
@@ -335,6 +340,7 @@ model fluxo {
   origem              entidade         @relation("fluxo_origem", fields: [Entidade_origem_id], references: [id], onDelete: Restrict, map: "fk_fluxo_origem")
   destino             entidade         @relation("fluxo_destino", fields: [Entidade_destino_id], references: [id], onDelete: Restrict, map: "fk_fluxo_destino")
   lista_registro      fluxo_registro[]
+  lista_notificacao   notificacao[]
 
   @@unique([Entidade_origem_id, Entidade_destino_id], map: "uk_fluxo")
   @@index([Entidade_destino_id], map: "idx_fluxo_destino")
@@ -355,4 +361,75 @@ model fluxo_registro {
 
   @@id([Fluxo_id, Registro_origem_id])
   @@index([Registro_origem_id], map: "idx_fluxo_registro_origem")
+}
+
+/// Regra de notificação de uma entidade, definida pelo dono: o que precisa acontecer com um registro e
+/// como avisar. As regras de um fluxo ficam em `fluxo.configuracao`, no mesmo formato.
+model regra_notificacao {
+  id           BigInt   @id @default(autoincrement())
+  Entidade_id  BigInt
+  /// O que alguém fez: `cadastro`, `alteracao` ou `exclusao`.
+  evento       String   @db.VarChar(20)
+  /// Aparência do aviso: `informacao`, `sucesso`, `advertencia` ou `urgente`.
+  categoria    String   @db.VarChar(20)
+  /// Vazio = texto automático, conforme o evento.
+  titulo       String   @db.VarChar(120)
+  /// Por quantas horas cada notificação fica guardada. Mudar só vale para as próximas.
+  retencao     Int
+  /// Avisa também quem fez a ação.
+  avisar_autor Boolean  @default(false)
+  /// Colunas que contam na alteração e condições (`src/lib/schemas/notificacoes.ts`).
+  configuracao String   @db.LongText
+  ordem        Int      @default(0)
+  criado_em    DateTime @default(now()) @db.DateTime(3)
+  entidade     entidade @relation(fields: [Entidade_id], references: [id], onDelete: Cascade, map: "fk_regra_notificacao_entidade")
+
+  @@index([Entidade_id, ordem], map: "idx_regra_notificacao_entidade")
+}
+
+/// O que aconteceu numa entidade e disparou uma regra. Uma por ação: enviar 500 registros gera uma,
+/// não 500. Quem a recebe é calculado na leitura (todos que veem a entidade), não gravado. Some na
+/// data de `expira_em`: a leitura já a ignora, e o próximo login a apaga (`src/lib/notificacoes.ts`).
+model notificacao {
+  id            BigInt                @id @default(autoincrement())
+  Entidade_id   BigInt
+  /// Fluxo que levou o evento até a entidade. Nulo = foi nela mesma.
+  Fluxo_id      BigInt?
+  /// Nulo = vários registros, ou um que foi excluído.
+  Registro_id   BigInt?
+  /// Quem fez.
+  Usuario_id    BigInt
+  evento        String                @db.VarChar(20)
+  /// A mais grave entre as regras que dispararam.
+  categoria     String                @db.VarChar(20)
+  avisar_autor  Boolean               @default(false)
+  /// Quantos registros.
+  total         Int                   @default(1)
+  /// Nome do registro, valores de antes e de depois, e as regras que dispararam.
+  detalhe       String                @db.LongText
+  criado_em     DateTime              @default(now()) @db.DateTime(3)
+  expira_em     DateTime              @db.DateTime(3)
+  entidade      entidade              @relation(fields: [Entidade_id], references: [id], onDelete: Cascade, map: "fk_notificacao_entidade")
+  fluxo         fluxo?                @relation(fields: [Fluxo_id], references: [id], onDelete: SetNull, map: "fk_notificacao_fluxo")
+  registro      registro?             @relation(fields: [Registro_id], references: [id], onDelete: Cascade, map: "fk_notificacao_registro")
+  autor         usuario               @relation(fields: [Usuario_id], references: [id], onDelete: Cascade, map: "fk_notificacao_usuario")
+  lista_leitura leitura_notificacao[]
+
+  @@index([Entidade_id, expira_em], map: "idx_notificacao_entidade")
+  @@index([Registro_id], map: "idx_notificacao_registro")
+  @@index([Fluxo_id], map: "idx_notificacao_fluxo")
+  @@index([Usuario_id], map: "idx_notificacao_usuario")
+  @@index([expira_em], map: "idx_notificacao_expira")
+}
+
+/// Notificações que cada pessoa já marcou como vistas. Sem linha = ainda não vista.
+model leitura_notificacao {
+  Notificacao_id BigInt
+  Usuario_id     BigInt
+  lida_em        DateTime    @default(now()) @db.DateTime(3)
+  notificacao    notificacao @relation(fields: [Notificacao_id], references: [id], onDelete: Cascade, map: "fk_leitura_notificacao")
+  usuario        usuario     @relation(fields: [Usuario_id], references: [id], onDelete: Cascade, map: "fk_leitura_notificacao_usuario")
+
+  @@id([Notificacao_id, Usuario_id])
+  @@index([Usuario_id], map: "idx_leitura_notificacao_usuario")
 }

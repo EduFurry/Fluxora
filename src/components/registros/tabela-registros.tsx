@@ -2,6 +2,7 @@
 
 import { enviarRegistro } from '@/app/actions/fluxos';
 import { excluirListaRegistro } from '@/app/actions/registros';
+import { IconeAviso, ValorAnterior, type AvisoRegistro } from '@/components/notificacoes/aviso-tabela';
 import { CabecalhoColuna, EscolhaColunas } from '@/components/registros/cabecalho-coluna';
 import { CelulaEditavel } from '@/components/registros/celula-editavel';
 import { formatarCelula, valorCelula, valorResumo } from '@/components/registros/celulas';
@@ -33,6 +34,7 @@ import { LISTA_FUNCAO_RESUMO, resumir, RESUMO_POR_TIPO, resumoPadrao, ROTULO_RES
 import { ehNumerico } from '@/lib/schemas/entidades';
 import type { Filtro } from '@/lib/schemas/filtros';
 import { estiloCelula, type RegraFormatacao } from '@/lib/schemas/formatacao';
+import { CLASSE_CATEGORIA } from '@/lib/schemas/notificacoes';
 import { MAXIMO_ID_SELECAO, type Selecao } from '@/lib/schemas/selecao';
 import { cn } from '@/lib/utils_shadcn';
 import {
@@ -65,6 +67,8 @@ type Props = {
   /** O lote inteiro carregado do banco; a tabela pagina dentro dele. */
   lista_registro: RegistroTabela[];
   lista_regra: RegraFormatacao[];
+  /** O que a pessoa ainda não viu, por ID do registro. */
+  avisoPorRegistro: Map<string, AvisoRegistro>;
   /** Formulário em uso (`chaveLayout`): a tabela aponta o que está em desacordo com ele. */
   formulario: string | null;
   selecionado: string | null;
@@ -115,6 +119,7 @@ export function TabelaRegistros({
   lista_coluna: lista_coluna_total,
   lista_registro: lista_registro_original,
   lista_regra,
+  avisoPorRegistro,
   formulario,
   selecionado,
   aoSelecionar,
@@ -456,7 +461,7 @@ export function TabelaRegistros({
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead className="w-24">
+              <TableHead className="w-28">
                 <div className="flex items-center gap-0.5">
                   <Checkbox
                     checked={paginaMarcada}
@@ -524,6 +529,7 @@ export function TabelaRegistros({
               const ativo = registro.id === selecionado;
               const pendenciaPorChave = (formulario && registro.pendenciaPorLayout[formulario]) || {};
               const lista_problema = Object.values(pendenciaPorChave);
+              const aviso = avisoPorRegistro.get(registro.id);
               const primeiraEditavel = naTabela && lista_coluna.find((coluna) => !naTabela.bloqueio(registro, coluna));
 
               return (
@@ -545,7 +551,10 @@ export function TabelaRegistros({
                     ativo && 'bg-primary/5! shadow-[inset_3px_0_0_var(--color-primary)]'
                   )}>
                   {/* Marcar a linha não abre a edição. */}
-                  <TableCell onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+                  <TableCell
+                    onClick={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => e.stopPropagation()}
+                    className={aviso && CLASSE_CATEGORIA[aviso.categoria].fundo}>
                     <div className="flex items-center gap-1">
                       <label className="text-muted-foreground flex flex-1 cursor-pointer items-center justify-between gap-2 text-xs tabular-nums">
                         <Checkbox
@@ -555,7 +564,8 @@ export function TabelaRegistros({
                         />
                         {inicio + indice + 1}
                       </label>
-                      {/* Espaço sempre reservado, para os números das linhas ficarem alinhados. */}
+                      {/* Espaços sempre reservados, para os números das linhas ficarem alinhados. */}
+                      <span className="flex w-4 shrink-0">{aviso && <IconeAviso aviso={aviso} />}</span>
                       <span className="flex w-3.5 shrink-0">
                         {lista_problema.length > 0 && (
                           <IconeProblemas
@@ -571,6 +581,7 @@ export function TabelaRegistros({
                     const { chave } = coluna;
                     const motivo = naTabela && naTabela.bloqueio(registro, coluna);
                     const campo = motivo ? undefined : naTabela?.campoPorChave.get(chave);
+                    const avisoCelula = aviso?.celulaPorChave[chave];
 
                     if (campo)
                       return (
@@ -581,6 +592,7 @@ export function TabelaRegistros({
                           registro={registro}
                           rascunho={rascunhoPorCelula.get(chaveCelula(registro.id, chave))}
                           pendencia={pendenciaPorChave[chave]}
+                          aviso={avisoCelula}
                           primeira={coluna === primeiraEditavel}
                           lista_regra={regraPorChave.get(chave)}
                           hoje={hojeTexto}
@@ -594,15 +606,17 @@ export function TabelaRegistros({
                     return (
                       <TableCell
                         key={chave}
-                        title={motivo ?? undefined}
+                        title={[avisoCelula?.detalhe, motivo].filter(Boolean).join('\n') || undefined}
                         onClick={motivo ? () => toast.info(motivo, { id: 'celula-bloqueada' }) : undefined}
                         className={cn(
                           'max-w-64 truncate',
                           ehNumerico(coluna.tipo) && 'text-right tabular-nums',
                           motivo && 'bg-muted/40 text-muted-foreground',
-                          estiloCelula(regraPorChave.get(chave), coluna.tipo, valor, hojeTexto)
+                          estiloCelula(regraPorChave.get(chave), coluna.tipo, valor, hojeTexto),
+                          avisoCelula && CLASSE_CATEGORIA[avisoCelula.categoria].fundo
                         )}>
                         {formatarCelula(coluna.tipo === 'relacionamento' ? 'texto' : coluna.tipo, valor, coluna.formato)}
+                        {avisoCelula && <ValorAnterior aviso={avisoCelula} />}
                       </TableCell>
                     );
                   })}

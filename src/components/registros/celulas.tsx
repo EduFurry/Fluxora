@@ -1,12 +1,23 @@
+import { Bandeira } from '@/components/registros/bandeira';
 import type { ColunaTabela, RegistroTabela } from '@/components/registros/tipos';
 import { formatarValor } from '@/lib/formatos';
-import type { FormatoCampo, TipoCampo } from '@/lib/schemas/entidades';
+import { corOpcao, type FormatoCampo, type TipoCampo } from '@/lib/schemas/entidades';
 
 /** Conteúdo de uma célula da tabela, formatado para leitura. */
 export function formatarCelula(tipo: TipoCampo, valor: unknown, formato: FormatoCampo): React.ReactNode {
   if (valor === null || valor === undefined || valor === '') return <span className="text-muted-foreground">—</span>;
 
-  return formatarValor(tipo, valor, formato);
+  const texto = formatarValor(tipo, valor, formato);
+  const cor = tipo === 'opcao' && corOpcao(formato, valor);
+
+  return cor ? (
+    <>
+      <Bandeira cor={cor} className="mr-1.5" />
+      {texto}
+    </>
+  ) : (
+    texto
+  );
 }
 
 /** Valor da célula usado nas regras de formatação: o nome exibido, nos relacionamentos. */

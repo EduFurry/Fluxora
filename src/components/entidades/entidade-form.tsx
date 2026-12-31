@@ -1,6 +1,16 @@
 'use client';
 
 import { criarEntidade, editarEntidade } from '@/app/actions/entidades';
+import {
+  type CalculoEditado,
+  type ColunaCondicao,
+  editarCalculo,
+  EditorCondicional,
+  EditorSoma,
+  type FonteSoma,
+  novaSoma,
+  novoCondicional,
+} from '@/components/entidades/editor-calculo';
 import { EditorOpcao, novaOpcao, type OpcaoEditada } from '@/components/entidades/editor-opcao';
 import { Escolha } from '@/components/registros/escolha';
 import { Button, buttonVariants } from '@/components/ui/button';
@@ -9,16 +19,18 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
+import { aceitaCondicao } from '@/lib/calculos';
+import type { Calculo } from '@/lib/schemas/calculos';
 import {
   aceitaIndice,
   ehNumerico,
   FORMATO_PADRAO,
+  type FormatoCampo,
   LISTA_TIPO_CAMPO,
   LISTA_TIPO_NUMERICO,
   listarOpcao,
   MAXIMO_CASA_DECIMAL,
   ROTULO_TIPO_CAMPO,
-  type FormatoCampo,
   type TipoCampo,
 } from '@/lib/schemas/entidades';
 import { cn } from '@/lib/utils_shadcn';
@@ -30,12 +42,14 @@ import { toast } from 'sonner';
 /** Campo já salvo, para abrir o formulário em modo de edição. */
 export type CampoExistente = {
   id: string;
+  chave: string;
   nome: string;
   tipo: TipoCampo;
   obrigatorio: boolean;
   unico: boolean;
   indexado: boolean;
   formato: FormatoCampo;
+  calculo: Calculo | null;
   Entidade_destino_id: string | null;
   totalValor: number;
 };
@@ -43,6 +57,7 @@ export type CampoExistente = {
 export type EntidadeExistente = { id: string; nome: string; descricao: string; lista_campo: CampoExistente[] };
 
 type Campo = {
+  /** Nos campos já salvos, a chave: é por ela que as condições salvas os citam. */
   uid: string;
   /** Presente nos campos já salvos. */
   id?: string;
@@ -54,6 +69,8 @@ type Campo = {
   formato: FormatoCampo;
   /** Opções em edição, nas listas de opções. */
   lista_opcao: OpcaoEditada[];
+  /** `null` = as pessoas preenchem o campo. */
+  calculo: CalculoEditado | null;
   Entidade_destino_id: string | null;
   /** Registros com valor (ou vínculos) neste campo, nos campos já salvos. */
   totalValor: number;
@@ -74,6 +91,7 @@ const novoCampo = (): Campo => ({
   indexado: false,
   formato: FORMATO_PADRAO,
   lista_opcao: [],
+  calculo: null,
   Entidade_destino_id: null,
   totalValor: 0,
   excluir: false,
@@ -81,26 +99,40 @@ const novoCampo = (): Campo => ({
 
 const plural = (total: number, singular: string, plural: string) => `${total} ${total === 1 ? singular : plural}`;
 
-type Props = { areaId: string; lista_destino: Destino[]; entidade?: EntidadeExistente };
+type Props = {
+  areaId: string;
+  lista_destino: Destino[];
+  /** O que os campos calculados podem somar: objetos de outras entidades que apontam para esta. */
+  lista_fonte?: FonteSoma[];
+  entidade?: EntidadeExistente;
+};
 
 /** Cria uma entidade ou, recebendo `entidade`, edita a estrutura de uma existente. */
-export function EntidadeForm({ areaId, lista_destino, entidade }: Props) {
+export function EntidadeForm({ areaId, lista_destino, lista_fonte = [], entidade }: Props) {
   const [nome, setNome] = useState(entidade?.nome ?? '');
   const [descricao, setDescricao] = useState(entidade?.descricao ?? '');
-  const [lista_campo, setListaCampo] = useState<Campo[]>(
-    () =>
-      entidade?.lista_campo.map((campo) => ({
+  const [lista_campo, setListaCampo] = useState<Campo[]>(() => {
+    const tipoPorChave = new Map(entidade?.lista_campo.map((campo) => [campo.chave, campo.tipo]));
+
+    return (
+      entidade?.lista_campo.map(({ chave, ...campo }) => ({
         ...campo,
-        uid: campo.id,
+        uid: chave,
         excluir: false,
-        lista_opcao: listarOpcao(campo.formato).map(({ valor, rotulo }) => ({ uid: valor, chave: valor, rotulo })),
+        lista_opcao: listarOpcao(campo.formato).map(({ valor, rotulo, cor = null }) => ({ uid: valor, chave: valor, rotulo, cor })),
+        calculo: editarCalculo(campo.calculo, tipoPorChave),
       })) ?? [novoCampo()]
-  );
+    );
+  });
   const [salvando, startTransition] = useTransition();
 
   const lista_opcao_destino = lista_destino.map((destino) => ({ value: destino.id, label: `${destino.nome} (${destino.area})` }));
   const lista_campo_ativo = lista_campo.filter((campo) => !campo.excluir);
   const original = new Map(entidade?.lista_campo.map((campo) => [campo.id, campo]));
+  /** O que as condições podem olhar, com o nome de cada campo mesmo antes de ele ser digitado. */
+  const lista_coluna_condicao = lista_campo.flatMap(({ uid, nome, tipo, calculo, lista_opcao, excluir }, i): ColunaCondicao[] =>
+    !excluir && aceitaCondicao({ tipo, calculo }) ? [{ uid, nome: nome.trim() || `Campo ${i + 1}`, tipo, somada: calculo?.tipo === 'soma', lista_opcao }] : []
+  );
 
   function alterarCampo(uid: string, alteracao: Partial<Campo>) {
     setListaCampo((lista_atual) => lista_atual.map((campo) => (campo.uid === uid ? { ...campo, ...alteracao } : campo)));
@@ -112,11 +144,31 @@ export function EntidadeForm({ areaId, lista_destino, entidade }: Props) {
     else setListaCampo((lista_atual) => lista_atual.filter((item) => item.uid !== campo.uid));
   }
 
+  /** Alguém preenche o campo, ou o valor sai de uma conta? */
+  function trocarPreenchimento(campo: Campo, calculado: boolean) {
+    if (calculado === !!campo.calculo) return;
+    if (!calculado) return alterarCampo(campo.uid, { calculo: null });
+    // O servidor também recusa. Aqui, a pessoa fica sabendo antes de montar a conta.
+    if (campo.totalValor && !original.get(campo.id!)?.calculo)
+      return void toast.error(`"${campo.nome}" já tem valores preenchidos, que se perderiam. Crie um campo novo para o cálculo.`);
+
+    alterarCampo(campo.uid, {
+      calculo:
+        campo.tipo === 'opcao'
+          ? novoCondicional(
+              campo.lista_opcao,
+              lista_coluna_condicao.filter((coluna) => coluna.uid !== campo.uid)
+            )
+          : novaSoma(lista_fonte),
+    });
+  }
+
   function salvar(evento: React.FormEvent<HTMLFormElement>) {
     evento.preventDefault();
 
-    const definicao = ({ id, nome, tipo, obrigatorio, unico, indexado, formato, lista_opcao, Entidade_destino_id }: Campo) => ({
+    const definicao = ({ id, uid, nome, tipo, obrigatorio, unico, indexado, formato, lista_opcao, calculo, Entidade_destino_id }: Campo) => ({
       id,
+      uid,
       nome,
       tipo,
       obrigatorio,
@@ -124,7 +176,8 @@ export function EntidadeForm({ areaId, lista_destino, entidade }: Props) {
       indexado,
       formato,
       // Linhas deixadas em branco não viram opções. As salvas vão mesmo vazias: apagar o texto não é remover.
-      lista_opcao: tipo === 'opcao' ? lista_opcao.filter((opcao) => opcao.chave || opcao.rotulo.trim()).map(({ chave, rotulo }) => ({ chave, rotulo })) : [],
+      lista_opcao: tipo === 'opcao' ? lista_opcao.filter((opcao) => opcao.chave || opcao.rotulo.trim()) : [],
+      calculo,
       Entidade_destino_id,
     });
 
@@ -190,6 +243,8 @@ export function EntidadeForm({ areaId, lista_destino, entidade }: Props) {
             // Com valores, só dá para trocar entre os tipos numéricos: o número guardado é o mesmo, muda a exibição.
             const lista_tipo_permitido = travado && ehNumerico(campo.tipo) ? lista_opcao_tipo.filter((opcao) => ehNumerico(opcao.value)) : lista_opcao_tipo;
             const tipoOriginal = campo.id ? original.get(campo.id)?.tipo : undefined;
+            const unico = campo.unico && !campo.calculo;
+            const nomeCampo = campo.nome.trim() || `campo ${indice + 1}`;
 
             if (campo.excluir)
               return (
@@ -209,9 +264,9 @@ export function EntidadeForm({ areaId, lista_destino, entidade }: Props) {
               );
 
             return (
-              <li key={campo.uid} className="bg-card grid gap-3 rounded-xl border p-4 md:grid-cols-[1fr_11rem_auto_auto] md:items-start">
+              <li key={campo.uid} className="bg-card grid grid-cols-1 gap-3 rounded-xl border p-4 lg:grid-cols-[1fr_12.5rem_6rem_auto] lg:items-start">
                 <div className="grid gap-1.5">
-                  <Label htmlFor={`campo-nome-${campo.uid}`} className="md:sr-only">
+                  <Label htmlFor={`campo-nome-${campo.uid}`} className="lg:sr-only">
                     Nome do campo {indice + 1}
                   </Label>
                   <Input
@@ -232,7 +287,7 @@ export function EntidadeForm({ areaId, lista_destino, entidade }: Props) {
                   )}
                 </div>
 
-                <div className="grid gap-2">
+                <div className="grid min-w-0 gap-2">
                   <Select
                     items={lista_opcao_tipo}
                     value={campo.tipo}
@@ -241,6 +296,8 @@ export function EntidadeForm({ areaId, lista_destino, entidade }: Props) {
                         tipo: tipo as TipoCampo,
                         Entidade_destino_id: tipo === tipoOriginal ? (original.get(campo.id!)?.Entidade_destino_id ?? null) : null,
                         lista_opcao: tipo === 'opcao' && !campo.lista_opcao.length ? [novaOpcao(), novaOpcao()] : campo.lista_opcao,
+                        // Uma soma continua valendo entre os tipos numéricos.
+                        calculo: ehNumerico(tipo as TipoCampo) && ehNumerico(campo.tipo) ? campo.calculo : null,
                       })
                     }
                     disabled={salvando || (travado && !ehNumerico(campo.tipo))}>
@@ -258,6 +315,27 @@ export function EntidadeForm({ areaId, lista_destino, entidade }: Props) {
 
                   {ehNumerico(campo.tipo) && (
                     <FormatoNumerico campo={campo} indice={indice} desabilitado={salvando} aoAlterar={(formato) => alterarCampo(campo.uid, { formato })} />
+                  )}
+
+                  {(ehNumerico(campo.tipo) || campo.tipo === 'opcao') && (
+                    <Escolha
+                      lista_item={
+                        campo.tipo === 'opcao'
+                          ? [
+                              { valor: 'pessoa', rotulo: 'Escolhida à mão' },
+                              { valor: 'calculo', rotulo: 'Definida por condições' },
+                            ]
+                          : [
+                              { valor: 'pessoa', rotulo: 'Digitado à mão' },
+                              { valor: 'calculo', rotulo: 'Soma de outra entidade' },
+                            ]
+                      }
+                      valor={campo.calculo ? 'calculo' : 'pessoa'}
+                      aoEscolher={(modo) => trocarPreenchimento(campo, modo === 'calculo')}
+                      rotulo={`De onde vem o valor do campo ${indice + 1}`}
+                      desabilitado={salvando}
+                      className="w-full"
+                    />
                   )}
 
                   {campo.tipo === 'relacionamento' &&
@@ -294,30 +372,33 @@ export function EntidadeForm({ areaId, lista_destino, entidade }: Props) {
                   )}
                 </div>
 
-                <div className="flex flex-wrap gap-x-4 md:flex-col">
-                  <Label className="flex h-8 items-center gap-2 font-normal">
-                    <Checkbox
-                      checked={campo.obrigatorio}
-                      onCheckedChange={(marcado) => alterarCampo(campo.uid, { obrigatorio: marcado })}
-                      disabled={salvando}
-                    />
-                    Obrigatório
-                  </Label>
+                <div className="flex flex-wrap gap-x-4 lg:flex-col">
+                  {/* Ninguém preenche um campo calculado: não há o que exigir nem o que impedir de repetir. */}
+                  {!campo.calculo && (
+                    <Label className="flex h-8 items-center gap-2 font-normal">
+                      <Checkbox
+                        checked={campo.obrigatorio}
+                        onCheckedChange={(marcado) => alterarCampo(campo.uid, { obrigatorio: marcado })}
+                        disabled={salvando}
+                      />
+                      Obrigatório
+                    </Label>
+                  )}
+                  {aceitaIndice(campo.tipo) && !campo.calculo && (
+                    <Label className="flex h-8 items-center gap-2 font-normal">
+                      <Checkbox checked={campo.unico} onCheckedChange={(marcado) => alterarCampo(campo.uid, { unico: marcado })} disabled={salvando} />
+                      Único
+                    </Label>
+                  )}
                   {aceitaIndice(campo.tipo) && (
-                    <>
-                      <Label className="flex h-8 items-center gap-2 font-normal">
-                        <Checkbox checked={campo.unico} onCheckedChange={(marcado) => alterarCampo(campo.uid, { unico: marcado })} disabled={salvando} />
-                        Único
-                      </Label>
-                      <Label className="flex h-8 items-center gap-2 font-normal" title={campo.unico ? 'Campos únicos são sempre indexados' : undefined}>
-                        <Checkbox
-                          checked={campo.indexado || campo.unico}
-                          onCheckedChange={(marcado) => alterarCampo(campo.uid, { indexado: marcado })}
-                          disabled={salvando || campo.unico}
-                        />
-                        Indexado
-                      </Label>
-                    </>
+                    <Label className="flex h-8 items-center gap-2 font-normal" title={unico ? 'Campos únicos são sempre indexados' : undefined}>
+                      <Checkbox
+                        checked={campo.indexado || unico}
+                        onCheckedChange={(marcado) => alterarCampo(campo.uid, { indexado: marcado })}
+                        disabled={salvando || unico}
+                      />
+                      Indexado
+                    </Label>
                   )}
                 </div>
 
@@ -336,10 +417,31 @@ export function EntidadeForm({ areaId, lista_destino, entidade }: Props) {
                 {campo.tipo === 'opcao' && (
                   <EditorOpcao
                     lista_opcao={campo.lista_opcao}
-                    nomeCampo={campo.nome || `campo ${indice + 1}`}
+                    nomeCampo={nomeCampo}
                     emUso={campo.totalValor > 0}
+                    calculado={!!campo.calculo}
                     desabilitado={salvando}
                     aoAlterar={(lista_opcao) => alterarCampo(campo.uid, { lista_opcao })}
+                  />
+                )}
+                {campo.calculo?.tipo === 'soma' && (
+                  <EditorSoma
+                    calculo={campo.calculo}
+                    lista_fonte={lista_fonte}
+                    nomeCampo={nomeCampo}
+                    entidadeNova={!entidade}
+                    desabilitado={salvando}
+                    aoAlterar={(calculo) => alterarCampo(campo.uid, { calculo })}
+                  />
+                )}
+                {campo.calculo?.tipo === 'condicao' && (
+                  <EditorCondicional
+                    calculo={campo.calculo}
+                    lista_opcao={campo.lista_opcao}
+                    lista_coluna={lista_coluna_condicao}
+                    nomeCampo={nomeCampo}
+                    desabilitado={salvando}
+                    aoAlterar={(calculo) => alterarCampo(campo.uid, { calculo })}
                   />
                 )}
               </li>

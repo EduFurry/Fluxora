@@ -63,14 +63,17 @@ export function LinhaNova({
           Cadastrar
         </Button>
       </TableCell>
-      {lista_coluna.map(({ chave, nome, tipo }) => {
+      {lista_coluna.map(({ chave, nome, tipo, calculado }) => {
         const campo = campoPorChave.get(chave);
         const erro = erroPorChave[chave];
         const id = `novo-${chave}`;
 
         if (!campo)
           return (
-            <TableCell key={chave} className="text-muted-foreground" title={`"${nome}" não está nos seus formulários.`}>
+            <TableCell
+              key={chave}
+              className="text-muted-foreground"
+              title={calculado ? `"${nome}" é calculada ao cadastrar.` : `"${nome}" não está nos seus formulários.`}>
               —
             </TableCell>
           );

@@ -3,15 +3,15 @@
 import type { Prisma } from '@/../prisma/prisma/client';
 import type { CampoPreenchimento, RegistroTabela } from '@/components/registros/tipos';
 import { type AcessoEntidade, acessoEntidade, filtrarCampo, filtrarLayout, podeEditarRegistro, podeUsarFormulario } from '@/lib/acesso';
+import { calcular } from '@/lib/calculos';
 import { carregarRegistro, resolverSelecao } from '@/lib/consulta-registros';
 import { verificarSessao } from '@/lib/dal';
 import { hoje } from '@/lib/datas';
 import { listarCampoTabela } from '@/lib/edicao-tabela';
-import { aoCadastrar, aoEditar, excluirLinha } from '@/lib/fluxos';
+import { aoCadastrar, aoEditar, apagarRegistro, excluirLinha } from '@/lib/fluxos';
 import { formatarValor } from '@/lib/formatos';
 import { indexarRegistro } from '@/lib/indices';
 import {
-  apagarRegistro,
   conflitoConcorrencia,
   descreverReferencia,
   emTransacao,
@@ -23,6 +23,7 @@ import {
   violouChaveEstrangeira,
   violouUnicidade,
 } from '@/lib/integridade';
+import { abrirAviso } from '@/lib/notificacoes';
 import { prisma } from '@/lib/prisma';
 import {
   aplicarMudanca,
@@ -165,7 +166,8 @@ async function listarRegra(
     : await layoutPreenchimento(entidadeId, formularioId, lista_campo, tx);
 
   if (!layout) throw new ErroIntegridade('Formulário não encontrado. Recarregue a página.');
-  if (!naTabela) return layout.lista_linha.flat();
+  // Um campo calculado pode estar no formulário, mas só para leitura.
+  if (!naTabela) return layout.lista_linha.flat().filter((campo) => !campo.calculado);
 
   // Quem recebeu só alguns formulários não altera o que está fora deles.
   return listarCampoTabela(layout, lista_layout, acesso.lista_id_formulario ? [] : listarCampoAvulso(lista_campo, lista_layout));
@@ -262,23 +264,20 @@ export async function criarRegistro(entrada: unknown): Promise<ResultadoRegistro
       const lista_campo = await listarCampo(entidadeId, tx);
       const lista_regra = await listarRegra(tx, acesso, entidadeId, resultado.data.Formulario_id, resultado.data.naTabela, lista_campo);
       const gravacao = await validarGravacao(tx, lista_campo, lista_regra, resultado.data.valorPorChave);
-      const { dados, destinoPorCampo } = aplicarMudanca({ dados: {}, destinoPorCampo: new Map() }, gravacao);
+      const { dados: preenchido, destinoPorCampo } = aplicarMudanca({ dados: {}, destinoPorCampo: new Map() }, gravacao);
+      const dados = calcular(lista_campo, preenchido);
 
       const registro = await tx.registro.create({
-        data: {
-          Entidade_id: entidadeId,
-          dados: JSON.stringify(dados),
-          Usuario_criador_id: usuario.id,
-          Usuario_atualizador_id: usuario.id,
-          lista_relacionamento: {
-            create: [...destinoPorCampo].map(([campoId, destinoId]) => ({ Campo_entidade_id: campoId, Registro_destino_id: destinoId })),
-          },
-        },
+        data: { Entidade_id: entidadeId, dados: JSON.stringify(dados), Usuario_criador_id: usuario.id, Usuario_atualizador_id: usuario.id },
         select: { id: true, criado_em: true, atualizado_em: true, Usuario_criador_id: true, Usuario_atualizador_id: true },
       });
 
+      const aviso = abrirAviso(tx, usuario.id);
+
+      await gravarVinculo(tx, registro.id, new Map(), destinoPorCampo);
       await gravarIndice(tx, registro.id, dados, gravacao, true);
-      await aoCadastrar(tx, entidadeId, lista_campo, [{ ...registro, dados, destinoPorCampo }]);
+      await aoCadastrar(tx, aviso, entidadeId, lista_campo, [{ ...registro, dados, destinoPorCampo }]);
+      await aviso.gravar();
     });
   } catch (erro) {
     if (violouChaveEstrangeira(erro)) return { erro: DESTINO_SUMIU };
@@ -383,7 +382,9 @@ async function gravarEdicao(
         );
       }
 
-      const atual = aplicarMudanca(anterior, gravacao);
+      const { dados: preenchido, destinoPorCampo } = aplicarMudanca(anterior, gravacao);
+      const atual: Valores = { dados: calcular(lista_campo, preenchido), destinoPorCampo };
+      const aviso = abrirAviso(tx, usuario.id);
 
       await tx.registro.update({ where: { id: registroId }, data: { dados: JSON.stringify(atual.dados), Usuario_atualizador_id: usuario.id } });
       await gravarIndice(tx, registroId, atual.dados, gravacao);
@@ -393,7 +394,8 @@ async function gravarEdicao(
       if (recebimento && !recebimento.alterado && lista_campo.some((campo) => entradaAtual(campo, anterior) !== entradaAtual(campo, atual)))
         await tx.fluxo_registro.update({ where: { Registro_destino_id: registroId }, data: { alterado: true } });
 
-      await aoEditar(tx, usuario.id, entidadeId, lista_campo, anterior, { id: registroId, ...atual });
+      await aoEditar(tx, aviso, entidadeId, lista_campo, [{ anterior, atual: { id: registroId, ...atual } }]);
+      await aviso.gravar();
     });
   } catch (erro) {
     if (erro instanceof ErroVisto) {
@@ -445,12 +447,14 @@ export async function excluirRegistro(registroIdTexto: unknown): Promise<Resulta
 
       if (lista_referencia.length) throw new ErroIntegridade(bloqueio(descreverReferencia(lista_referencia)));
 
-      const entidadeLinha = (await excluirLinha(tx, [registroId!])).get(registroId!);
+      const aviso = abrirAviso(tx, usuario.id);
+      const entidadeLinha = (await excluirLinha(tx, aviso, [registroId!])).get(registroId!);
 
       if (entidadeLinha)
         throw new ErroIntegridade(`Não é possível excluir: a linha deste registro ${bloqueioLinha(entidadeLinha)}. Exclua antes a linha em ${entidadeLinha}.`);
 
-      await apagarRegistro(tx, entidadeId, [registroId!]);
+      await apagarRegistro(tx, aviso, entidadeId, [registroId!]);
+      await aviso.gravar();
     });
   } catch (erro) {
     // Um vínculo de outra entidade surgiu entre a verificação e a exclusão: o banco recusou.
@@ -511,10 +515,12 @@ export async function excluirListaRegistro(entidadeIdTexto: unknown, selecaoBrut
         const lista_vinculo = await listarVinculoRecebido(tx, entidadeId, lista_id);
         const lista_id_referenciado = new Set(lista_vinculo.map((vinculo) => vinculo.destino));
         const lista_id_livre = lista_id.filter((id) => !lista_id_referenciado.has(id));
-        const entidadePorRegistro = await excluirLinha(tx, lista_id_livre);
+        const aviso = abrirAviso(tx, usuario.id);
+        const entidadePorRegistro = await excluirLinha(tx, aviso, lista_id_livre);
         const lista_id_excluir = lista_id_livre.filter((id) => !entidadePorRegistro.has(id));
 
-        await apagarRegistro(tx, entidadeId, lista_id_excluir);
+        await apagarRegistro(tx, aviso, entidadeId, lista_id_excluir);
+        await aviso.gravar();
 
         const lista_referencia = [...Map.groupBy(lista_vinculo, (vinculo) => vinculo.entidade)].map(([entidade, lista]) => ({
           entidade,

@@ -1,5 +1,6 @@
 'use client';
 
+import { ValorAnterior, type AvisoCelula } from '@/components/notificacoes/aviso-tabela';
 import { formatarCelula, valorCelula } from '@/components/registros/celulas';
 import { ehEscolha, EntradaCampo } from '@/components/registros/entrada-campo';
 import { IconeProblemas } from '@/components/registros/icone-problemas';
@@ -9,6 +10,7 @@ import { valorRegistro, type EdicaoTabela, type Rascunho } from '@/hooks/use-edi
 import type { CampoTabela } from '@/lib/edicao-tabela';
 import { ehData, ehNumerico } from '@/lib/schemas/entidades';
 import { estiloCelula, type RegraFormatacao } from '@/lib/schemas/formatacao';
+import { CLASSE_CATEGORIA } from '@/lib/schemas/notificacoes';
 import { cn } from '@/lib/utils_shadcn';
 import { memo, useRef, useState } from 'react';
 import { toast } from 'sonner';
@@ -34,6 +36,8 @@ type Props = {
   rascunho?: Rascunho;
   /** O que o formulário em uso diz que precisa ser corrigido no valor salvo. */
   pendencia?: string;
+  /** Mudança que a pessoa ainda não viu. */
+  aviso?: AvisoCelula;
   /** Recebe o foco com Tab, vindo de fora da tabela. */
   primeira: boolean;
   /** Formatação condicional da coluna, e o dia de hoje para ela. */
@@ -56,6 +60,7 @@ export const CelulaEditavel = memo(function CelulaEditavel({
   registro,
   rascunho,
   pendencia,
+  aviso,
   primeira,
   lista_regra,
   hoje,
@@ -82,6 +87,7 @@ export const CelulaEditavel = memo(function CelulaEditavel({
       data-celula={campo.chave}
       data-escolha={ehEscolha(campo.tipo) || undefined}
       tabIndex={primeira ? 0 : -1}
+      title={aviso?.detalhe}
       aria-invalid={!!rascunho?.erro || undefined}
       // Sem `detail`, o clique não veio do mouse: foi `ir`, pelo teclado.
       onClick={(e) => !abertura && setAbertura(e.detail ? 'mouse' : 'teclado')}
@@ -103,6 +109,7 @@ export const CelulaEditavel = memo(function CelulaEditavel({
         ehEscolha(campo.tipo) && 'cursor-pointer',
         ehNumerico(campo.tipo) && 'text-right tabular-nums',
         estiloCelula(lista_regra, campo.tipo, valor, hoje),
+        aviso && CLASSE_CATEGORIA[aviso.categoria].fundo,
         rascunho && !rascunho.erro && 'opacity-60',
         problema && 'ring-1 ring-amber-500/60 ring-inset',
         rascunho?.erro && 'ring-destructive bg-destructive/5 ring-1'
@@ -117,6 +124,7 @@ export const CelulaEditavel = memo(function CelulaEditavel({
           />
         )}
       </div>
+      {aviso && <ValorAnterior aviso={aviso} />}
       {abertura && (
         <Editor
           campo={campo}

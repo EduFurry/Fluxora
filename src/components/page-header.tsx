@@ -1,3 +1,4 @@
+import { SinoNotificacao } from '@/components/notificacoes/sino';
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from '@/components/ui/breadcrumb';
 import { Separator } from '@/components/ui/separator';
 import { SidebarTrigger } from '@/components/ui/sidebar';
@@ -31,6 +32,7 @@ export function PageHeader({ trilha }: { trilha: { titulo: string; href?: string
           </BreadcrumbList>
         </Breadcrumb>
       </div>
+      <SinoNotificacao className="mr-3 ml-auto shrink-0 md:hidden" />
     </header>
   );
 }

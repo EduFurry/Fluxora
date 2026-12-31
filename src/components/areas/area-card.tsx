@@ -1,5 +1,6 @@
 import { PastaIcone } from '@/components/areas/pasta-icone';
 import { MenuItem } from '@/components/menu-item';
+import { SinalDaArea } from '@/components/notificacoes/sinal';
 import { Badge } from '@/components/ui/badge';
 import { UsersIcon } from 'lucide-react';
 import Link from 'next/link';
@@ -31,6 +32,7 @@ export function AreaCard({ id, nome, cor, totalEntidade, compartilhada, detalhe,
           <PastaIcone cor={cor} className="size-20 stroke-1 transition-transform group-hover:scale-105" />
           <span className="absolute bottom-3 left-3 text-xs font-medium text-black/80">{totalEntidade}</span>
           {compartilhada && <UsersIcon className="absolute right-3 bottom-3 size-3.5 text-black/80" aria-label="Compartilhada" />}
+          <SinalDaArea areaId={id.toString()} className="ring-background absolute top-2 -right-1 ring-2" />
         </div>
         <div className="w-full min-w-0 space-y-0.5">
           <p className="truncate text-sm font-medium">{nome}</p>

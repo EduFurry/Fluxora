@@ -62,19 +62,19 @@ function paraRascunho(filtro: Filtro): Rascunho {
   };
 }
 
-/** As pendências são ligadas por um botão próprio, fora deste formulário: aqui só são mantidas. */
-function paraFiltro({ periodo, lista_condicao }: Rascunho, pendencia: Filtro['pendencias']): Filtro {
+/** As pendências e os registros de uma notificação são ligados fora deste formulário: aqui só são mantidos. */
+function paraFiltro({ periodo, lista_condicao }: Rascunho, aplicado: Filtro): Filtro {
   return {
+    ...aplicado,
     periodo: periodo.de || periodo.ate ? { coluna: periodo.coluna, de: periodo.de || null, ate: periodo.ate || null } : null,
     condicoes: lista_condicao.map(({ uid: _uid, ...condicao }) => condicao),
-    pendencias: pendencia,
   };
 }
 
 const plural = (total: number, singular: string, plural: string) => `${total.toLocaleString('pt-BR')} ${total === 1 ? singular : plural}`;
 
 /** O que foi pedido ao banco, em poucas palavras: "cadastrado em 01/12/2026 a 31/12/2026, com mais 2 condições". */
-function descreverFiltro({ periodo, condicoes, pendencias }: Filtro, lista_coluna: ColunaTabela[]) {
+function descreverFiltro({ periodo, condicoes, pendencias, registros }: Filtro, lista_coluna: ColunaTabela[]) {
   const nome =
     periodo &&
     (ehColunaSistema(periodo.coluna) ? COLUNA_SISTEMA[periodo.coluna].toLowerCase() : lista_coluna.find((coluna) => coluna.chave === periodo.coluna)?.nome);
@@ -83,6 +83,7 @@ function descreverFiltro({ periodo, condicoes, pendencias }: Filtro, lista_colun
       `${nome} ${periodo.de && periodo.ate ? (periodo.de === periodo.ate ? formatarDataCurta(periodo.de) : `${formatarDataCurta(periodo.de)} a ${formatarDataCurta(periodo.ate)}`) : periodo.de ? `a partir de ${formatarDataCurta(periodo.de)}` : `até ${formatarDataCurta(periodo.ate!)}`}`,
     condicoes.length > 0 && plural(condicoes.length, 'condição', 'condições'),
     pendencias && 'só os que precisam de alteração',
+    registros && 'só os das notificações',
   ].filter(Boolean);
 
   return lista_parte.join(', ') || 'todo o período, sem condições';
@@ -122,7 +123,7 @@ export function FiltrosRegistros({
     ...Object.entries(COLUNA_SISTEMA).map(([valor, rotulo]) => ({ valor, rotulo })),
     ...lista_coluna.filter((coluna) => ehData(coluna.tipo)).map((coluna) => ({ valor: coluna.chave, rotulo: coluna.nome })),
   ];
-  const filtroNovo = paraFiltro(rascunho, aplicado.pendencias);
+  const filtroNovo = paraFiltro(rascunho, aplicado);
   const textoFiltro = JSON.stringify(filtroNovo);
   const incompleta = rascunho.lista_condicao.find((condicao) => {
     const coluna = colunaPorChave.get(condicao.chave);

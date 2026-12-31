@@ -5,8 +5,11 @@ import { rotularFiltro } from '@/lib/consulta-registros';
 import { listarFluxo, paraColuna } from '@/lib/fluxos';
 import { prisma } from '@/lib/prisma';
 import { listarCampo } from '@/lib/registros';
+import { lerCalculo } from '@/lib/schemas/calculos';
 import { lerFormato, type TipoCampo } from '@/lib/schemas/entidades';
+import { filtroCondicao } from '@/lib/schemas/filtros';
 import type { ParFluxo } from '@/lib/schemas/fluxos';
+import { listarSoma, paraPar } from '@/lib/somas';
 
 /** Um fluxo liga entidades de qualquer área, desde que as duas sejam da mesma pessoa. */
 const doDono = (usuarioId: bigint) => ({ espaco_trabalho: { Usuario_criador_id: usuarioId } });
@@ -32,7 +35,13 @@ export async function listarEntidadeFluxo(usuarioId: bigint): Promise<EntidadeFl
     totalRegistro: entidade._count.lista_registro,
     totalFormulario: entidade._count.lista_formulario,
     lista_coluna: entidade.lista_campo.map((campo) =>
-      paraColuna({ ...campo, tipo: campo.tipo as TipoCampo, formato: lerFormato(campo.configuracao), destinoNome: campo.entidade_destino?.nome ?? null })
+      paraColuna({
+        ...campo,
+        tipo: campo.tipo as TipoCampo,
+        formato: lerFormato(campo.configuracao),
+        calculo: lerCalculo(campo.configuracao),
+        destinoNome: campo.entidade_destino?.nome ?? null,
+      })
     ),
   }));
 }
@@ -48,6 +57,9 @@ export async function listarParFluxo(usuarioId: bigint): Promise<(ParFluxo & { r
   }));
 }
 
+/** Entidades da pessoa ligadas por uma coluna que soma os registros da outra: um fluxo no sentido contrário fecharia um círculo. */
+export const listarParSoma = async (usuarioId: bigint): Promise<ParFluxo[]> => (await listarSoma(prisma, { donoId: usuarioId })).map(paraPar);
+
 /** Fluxo salvo, para editar; `null` se ele não existir ou se as entidades não forem da pessoa. */
 export async function carregarFluxo(fluxoId: bigint, usuarioId: bigint): Promise<FluxoInicial | null> {
   const [fluxo] = await listarFluxo(prisma, { id: fluxoId, origem: doDono(usuarioId), destino: doDono(usuarioId) });
@@ -57,7 +69,7 @@ export async function carregarFluxo(fluxoId: bigint, usuarioId: bigint): Promise
   const { configuracao } = fluxo;
   const [totalLinha, rotuloPorId] = await Promise.all([
     prisma.fluxo_registro.count({ where: { Fluxo_id: fluxo.id } }),
-    rotularFiltro({ periodo: null, condicoes: configuracao.lista_condicao, pendencias: null }, await listarCampo(fluxo.Entidade_origem_id)),
+    rotularFiltro(filtroCondicao(configuracao.lista_condicao), await listarCampo(fluxo.Entidade_origem_id)),
   ]);
 
   return {

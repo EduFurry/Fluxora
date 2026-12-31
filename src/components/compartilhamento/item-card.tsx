@@ -1,11 +1,19 @@
+import { SinalDaEntidade } from '@/components/notificacoes/sinal';
 import { Badge } from '@/components/ui/badge';
 import type { LucideIcon } from 'lucide-react';
 import Link from 'next/link';
 
-type Props = { href: string; icone: LucideIcon; nome: string; detalhe: string; selo: string };
+type Props = {
+  href: string;
+  icone: LucideIcon;
+  nome: string;
+  detalhe: string;
+  selo: string;
+  /** Entidade recebida, ou a do formulário recebido. */ entidadeId: bigint;
+};
 
 /** Entidade ou formulário recebido, na tela "Compartilhados comigo". */
-export function ItemCard({ href, icone: Icone, nome, detalhe, selo }: Props) {
+export function ItemCard({ href, icone: Icone, nome, detalhe, selo, entidadeId }: Props) {
   return (
     <Link
       href={href}
@@ -17,6 +25,7 @@ export function ItemCard({ href, icone: Icone, nome, detalhe, selo }: Props) {
         <p className="truncate font-medium">{nome}</p>
         <p className="text-muted-foreground truncate text-xs">{detalhe}</p>
       </div>
+      <SinalDaEntidade entidadeId={entidadeId.toString()} />
       <Badge variant="secondary">{selo}</Badge>
     </Link>
   );

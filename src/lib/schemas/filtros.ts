@@ -69,17 +69,41 @@ export const filtroSchema = z.object({
   condicoes: z.array(condicaoSchema).max(20),
   /** Só registros em desacordo com as regras deste formulário (ID, ou `padrao` sem formulário). */
   pendencias: z.string().max(20).nullable().default(null),
+  /**
+   * Só estes registros, os de uma notificação: `12.45.78`. Um texto, e não uma lista, porque a URL
+   * inteira volta nos cabeçalhos das requisições: aspas e vírgulas ocupariam o triplo.
+   */
+  registros: z
+    .string()
+    .regex(/^[1-9]\d{0,18}(\.[1-9]\d{0,18})*$/)
+    .max(4_000)
+    .nullable()
+    .default(null),
 });
 
 export type Filtro = z.infer<typeof filtroSchema>;
 
 export const PARAMETRO_FILTRO = 'filtros';
 
+/** Só estas condições, em qualquer período. */
+export const filtroCondicao = (condicoes: CondicaoFiltro[]): Filtro => ({ periodo: null, condicoes, pendencias: null, registros: null });
+
 /** Período padrão: o mês atual pela data de cadastro. */
-export const filtroPadrao = (dia = hoje()): Filtro => ({ periodo: { coluna: 'criado_em', ...mesDe(dia) }, condicoes: [], pendencias: null });
+export const filtroPadrao = (dia = hoje()): Filtro => ({ ...filtroCondicao([]), periodo: { coluna: 'criado_em', ...mesDe(dia) } });
 
 /** Todas as pendências de um formulário, de qualquer período. */
-export const filtroPendencia = (formulario: string): Filtro => ({ periodo: null, condicoes: [], pendencias: formulario });
+export const filtroPendencia = (formulario: string): Filtro => ({ ...filtroCondicao([]), pendencias: formulario });
+
+/** Máximo de registros num filtro, para a URL não passar do que os servidores aceitam. */
+export const MAXIMO_REGISTRO_FILTRO = 200;
+
+/** Só estes registros, de qualquer período. */
+export const filtroRegistro = (lista_id: string[]): Filtro => ({
+  ...filtroCondicao([]),
+  registros: lista_id.slice(0, MAXIMO_REGISTRO_FILTRO).join('.') || null,
+});
+
+export const listarIdFiltro = ({ registros }: Filtro) => registros?.split('.') ?? [];
 
 /** Lê os filtros da URL; `null` se ausentes ou inválidos (vale o padrão). */
 export function decodificarFiltro(texto: string | undefined): Filtro | null {
@@ -134,6 +158,7 @@ export function sanitizarFiltro(filtro: Filtro, lista_coluna: { chave: string; t
       return !!tipo && OPERADOR_FILTRO_POR_TIPO[tipo].includes(condicao.op) && condicaoCompleta(condicao, tipo);
     }),
     pendencias: filtro.pendencias,
+    registros: filtro.registros,
   };
 }
 

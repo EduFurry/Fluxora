@@ -3,6 +3,7 @@ import 'server-only';
 import type { EntidadeDisponivel, FormularioInicial } from '@/components/formularios/construtor-formulario';
 import { prisma } from '@/lib/prisma';
 import { listarAtributo, selecaoAtributo } from '@/lib/registros';
+import { lerCalculo } from '@/lib/schemas/calculos';
 import { lerFormato, type TipoCampo } from '@/lib/schemas/entidades';
 import type { Largura } from '@/lib/schemas/formularios';
 import { lerConfig, padraoParaTela, regraParaTela } from '@/lib/schemas/regras';
@@ -38,6 +39,7 @@ export async function listarEntidadeConstrutor(areaId: bigint): Promise<Entidade
       nome: campo.nome,
       tipo: campo.tipo as TipoCampo,
       obrigatorio: campo.obrigatorio,
+      calculado: !!lerCalculo(campo.configuracao),
       destino: campo.entidade_destino?.nome ?? null,
       formato: lerFormato(campo.configuracao),
       lista_atributo: campo.tipo === 'relacionamento' ? listarAtributo(campo.entidade_destino?.lista_campo ?? []) : [],

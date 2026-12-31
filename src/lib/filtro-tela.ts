@@ -2,7 +2,7 @@ import type { ColunaTabela, RegistroTabela } from '@/components/registros/tipos'
 import { inicioDiaUtc, somarDia } from '@/lib/datas';
 import { lerNumero } from '@/lib/formatos';
 import { ehData, ehNumerico } from '@/lib/schemas/entidades';
-import { type CondicaoFiltro, ehColunaSistema, type Filtro, type PeriodoFiltro, sanitizarFiltro } from '@/lib/schemas/filtros';
+import { type CondicaoFiltro, ehColunaSistema, type Filtro, listarIdFiltro, type PeriodoFiltro, sanitizarFiltro } from '@/lib/schemas/filtros';
 import { comparavel } from '@/lib/texto';
 
 /**
@@ -102,9 +102,10 @@ export function montarTesteCondicao(lista_condicao: CondicaoFiltro[], lista_colu
 export function montarTeste(filtro: Filtro, lista_coluna: ColunaTabela[]): Teste {
   const { periodo, condicoes } = sanitizarFiltro(filtro, lista_coluna);
   const noPeriodo = periodo && testePeriodo(periodo);
+  const lista_id = filtro.registros && new Set(listarIdFiltro(filtro));
   const cumpreCondicao = montarTesteCondicao(condicoes, lista_coluna);
 
-  return (registro) => (!noPeriodo || noPeriodo(registro)) && cumpreCondicao(registro);
+  return (registro) => (!lista_id || lista_id.has(registro.id)) && (!noPeriodo || noPeriodo(registro)) && cumpreCondicao(registro);
 }
 
 /** Registros testados para medir a velocidade deste navegador. */

@@ -1,5 +1,6 @@
 'use client';
 
+import { Bandeira } from '@/components/registros/bandeira';
 import { Escolha } from '@/components/registros/escolha';
 import { PesquisaRegistros } from '@/components/registros/pesquisa-registros';
 import type { ColunaTabela } from '@/components/registros/tipos';
@@ -58,7 +59,7 @@ export function LinhaCondicao({
       case 'nenhum_de':
         // Lista de opções: todas à vista, liga e desliga com um clique.
         if (coluna.tipo === 'opcao')
-          return listarOpcao(coluna.formato).map(({ valor, rotulo }) => {
+          return listarOpcao(coluna.formato).map(({ valor, rotulo, cor }) => {
             const marcada = lista_id.includes(valor);
 
             return (
@@ -70,6 +71,7 @@ export function LinhaCondicao({
                 aria-pressed={marcada}
                 onClick={() => aoAlterar({ ids: marcada ? lista_id.filter((id) => id !== valor) : [...lista_id, valor] })}
                 className="max-w-56">
+                {cor && <Bandeira cor={cor} />}
                 <span className="truncate">{rotulo}</span>
               </Button>
             );

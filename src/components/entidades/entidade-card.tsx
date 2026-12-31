@@ -1,4 +1,5 @@
 import { MenuItem } from '@/components/menu-item';
+import { SinalDaEntidade } from '@/components/notificacoes/sinal';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils_shadcn';
 import { ArrowRightIcon, SheetIcon } from 'lucide-react';
@@ -35,6 +36,7 @@ export function EntidadeCard({ id, href, dono, nome, descricao, totalRegistro, t
               {plural(totalRegistro, 'registro', 'registros')} · {plural(totalCampo, 'campo', 'campos')}
             </p>
           </div>
+          <SinalDaEntidade entidadeId={id.toString()} className="mt-0.5" />
           {!dono && (
             <ArrowRightIcon className="text-muted-foreground size-4 shrink-0 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
           )}

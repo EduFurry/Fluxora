@@ -2,29 +2,52 @@ import 'server-only';
 
 import { Prisma } from '@/../prisma/prisma/client';
 import type { FluxoEntidade } from '@/components/registros/tipos';
+import { calcular } from '@/lib/calculos';
 import { agora } from '@/lib/datas';
-import { montarTesteCondicao } from '@/lib/filtro-tela';
-import { indexarNovo, indexarRegistro, refazerIndice, temIndice } from '@/lib/indices';
-import { apagarRegistro, type Banco, emPedaco, emPedacoTexto, ErroIntegridade, listarVinculoRecebido, travarEntidade } from '@/lib/integridade';
+import { indexarNovo, indexarRegistro, refazerIndice, reindexarCalculo, temIndice } from '@/lib/indices';
+import { type Banco, disputar, emPedaco, emPedacoTexto, ErroIntegridade, listarVinculoRecebido, travarEntidade } from '@/lib/integridade';
+import type { Aviso } from '@/lib/notificacoes';
 import { prisma } from '@/lib/prisma';
-import { aplicarMudanca, type CampoEntidade, gravarVinculo, lerValores, listarCampo, type Mudanca, travarRegistro, type Valores } from '@/lib/registros';
+import {
+  aplicarMudanca,
+  type CampoEntidade,
+  criarVinculo,
+  gravarVinculo,
+  lerDados,
+  lerValores,
+  listarCampo,
+  type Mudanca,
+  testeMudou,
+  testeRegistro,
+  travarRegistro,
+  type Valores,
+} from '@/lib/registros';
+import { lerCalculo } from '@/lib/schemas/calculos';
 import { ehOpcao, lerFormato, type TipoCampo, tipoCompativel } from '@/lib/schemas/entidades';
-import { sanitizarFiltro } from '@/lib/schemas/filtros';
 import { type ColunaFluxo, type Gatilho, lerConfiguracaoFluxo, listarChaveTravada } from '@/lib/schemas/fluxos';
 import type { ValorRegistro } from '@/lib/schemas/registros';
 import { resolverPadrao } from '@/lib/schemas/regras';
+import { listarSoma, type Soma, somarRegistro } from '@/lib/somas';
 
 /**
- * Fluxos entre entidades: cada registro da origem vira uma linha no destino, uma para uma.
+ * O que uma mudança num registro causa nas outras entidades. São dois caminhos:
  *
- * - **Cópia, não consulta.** As colunas trazidas ficam gravadas na linha, na mesma transação em
- *   que a origem muda. Para o destino é um registro como outro qualquer: filtros, ordem, resumos,
- *   formatação e exportação funcionam sem saber que o fluxo existe.
- * - **Travas na direção do fluxo.** Sempre a origem antes do destino. Como os fluxos não formam
- *   ciclo, duas gravações nunca esperam uma pela outra. Mudar um fluxo exige as duas entidades em
- *   modo exclusivo; por isso ele não muda durante uma gravação.
- * - **O banco garante** uma linha por registro (chave primária de `fluxo_registro`) e que o
- *   registro de origem não some enquanto a linha dele existir (RESTRICT).
+ * - **fluxos:** cada registro da origem vira uma linha no destino, uma para uma;
+ * - **somas:** uma coluna do destino guarda o total dos registros que apontam para cada linha dele.
+ *
+ * Valem para os dois:
+ *
+ * - **Cópia, não consulta.** O resultado fica gravado no destino, na mesma transação em que a origem
+ *   muda. Para o destino é um valor como outro qualquer: filtros, ordem, resumos, formatação e
+ *   exportação funcionam sem saber de onde ele veio.
+ * - **Travas na direção da mudança.** Sempre a origem antes do destino. Como fluxos e somas não formam
+ *   ciclo, duas gravações nunca esperam uma pela outra. Criar ou mudar um deles exige as duas
+ *   entidades em modo exclusivo; por isso eles não mudam durante uma gravação.
+ * - **Tudo o que muda passa por aqui**, tenha fluxo e soma ou não: é daqui que saem as notificações de
+ *   cada entidade alcançada (`aviso`, em `notificacoes.ts`).
+ *
+ * Nos fluxos, o banco garante uma linha por registro (chave primária de `fluxo_registro`) e que o
+ * registro de origem não some enquanto a linha dele existir (RESTRICT).
  */
 
 const selecaoFluxo = {
@@ -48,12 +71,22 @@ export type Fluxo = Awaited<ReturnType<typeof listarFluxo>>[number];
 /** "Vendas → Conferência", para as mensagens. */
 export const nomearFluxo = (fluxo: Pick<Fluxo, 'origem' | 'destino'>) => `${fluxo.origem.nome} → ${fluxo.destino.nome}`;
 
-export const paraColuna = ({ chave, nome, tipo, formato, unico, Entidade_destino_id, destinoNome }: Omit<CampoEntidade, 'lista_atributo'>): ColunaFluxo => ({
+export const paraColuna = ({
   chave,
   nome,
   tipo,
   formato,
   unico,
+  calculo,
+  Entidade_destino_id,
+  destinoNome,
+}: Omit<CampoEntidade, 'lista_atributo'>): ColunaFluxo => ({
+  chave,
+  nome,
+  tipo,
+  formato,
+  unico,
+  calculado: !!calculo,
   destinoId: Entidade_destino_id?.toString() ?? null,
   destinoNome,
 });
@@ -133,23 +166,10 @@ function resolverFixo({ destinoPorChave }: Ligacao, fixoPorChave: Record<string,
 
 /** O registro deve virar uma linha sozinho, sem ninguém enviar? */
 function testeGatilho({ gatilho, configuracao: { lista_condicao } }: Fluxo, lista_campo: CampoEntidade[]): (registro: Valores) => boolean {
-  if (gatilho !== 'regra') return () => gatilho === 'cadastro';
+  // Uma regra sem condições não diz nada: nenhum registro é enviado sozinho por ela.
+  if (gatilho !== 'regra' || !lista_condicao.length) return () => gatilho === 'cadastro';
 
-  const { condicoes: lista_valida } = sanitizarFiltro({ periodo: null, condicoes: lista_condicao, pendencias: null }, lista_campo);
-
-  // Uma condição que deixou de valer não pode afrouxar a regra: nada é enviado sozinho.
-  if (!lista_valida.length || lista_valida.length !== lista_condicao.length) return () => false;
-
-  const cumpre = montarTesteCondicao(lista_valida, lista_campo);
-  const lista_objeto = lista_campo.filter((campo) => campo.tipo === 'relacionamento');
-
-  return ({ dados, destinoPorCampo }) =>
-    cumpre({
-      valorPorChave: dados,
-      relacionamentoPorChave: Object.fromEntries(
-        lista_objeto.flatMap((campo) => (destinoPorCampo.has(campo.id) ? [[campo.chave, { id: destinoPorCampo.get(campo.id)!.toString() }]] : []))
-      ),
-    });
+  return testeRegistro(lista_condicao, lista_campo);
 }
 
 // ---------------------------------------------------------------- criar linhas
@@ -166,13 +186,14 @@ const autoriaDe = (usuarioId: bigint, momento = new Date()): Autoria => ({
   Usuario_atualizador_id: usuarioId,
 });
 
-async function criarLinha(tx: Prisma.TransactionClient, ligacao: Ligacao, lista_origem: RegistroNovo[]) {
+async function criarLinha(tx: Prisma.TransactionClient, aviso: Aviso, ligacao: Ligacao, lista_origem: RegistroNovo[]) {
   const { fluxo, lista_campo_destino } = ligacao;
   const lista_preparada = lista_origem.map((origem) => {
-    const valores = aplicarMudanca(
+    const preenchido = aplicarMudanca(
       aplicarMudanca({ dados: {}, destinoPorCampo: new Map() }, resolverFixo(ligacao, fluxo.configuracao.inicialPorChave, origem.criado_em)),
       copiar(ligacao, origem)
     );
+    const valores: Valores = { ...preenchido, dados: calcular(lista_campo_destino, preenchido.dados) };
 
     return { origem, valores, texto: JSON.stringify(valores.dados) };
   });
@@ -197,34 +218,55 @@ async function criarLinha(tx: Prisma.TransactionClient, ligacao: Ligacao, lista_
       [...linha.destinoPorCampo].map(([campoId, destinoId]) => ({ Campo_entidade_id: campoId, Registro_origem_id: linha.id, Registro_destino_id: destinoId }))
     );
 
-    if (lista_vinculo.length) await tx.registro_relacionamento.createMany({ data: lista_vinculo });
+    await criarVinculo(tx, lista_vinculo);
 
     await indexarNovo(tx, lista_campo_destino, lista_nova);
     // O destino pode ser a origem de outro fluxo.
-    await aoCadastrar(tx, fluxo.Entidade_destino_id, lista_campo_destino, lista_nova);
+    await aoCadastrar(tx, aviso, fluxo.Entidade_destino_id, lista_campo_destino, lista_nova, fluxo);
   }
 }
 
-/** Cria as linhas de registros recém-cadastrados, nos fluxos automáticos. Precisa da entidade travada, na transação do cadastro. */
-export async function aoCadastrar(tx: Prisma.TransactionClient, entidadeId: bigint, lista_campo: CampoEntidade[], lista_novo: RegistroNovo[]) {
+/**
+ * O que acontece depois que registros são cadastrados: as notificações da entidade, as linhas deles nos
+ * fluxos automáticos e os totais que eles aumentam. Precisa da entidade travada, na transação do cadastro.
+ *
+ * @param fluxoOrigem Fluxo que criou estes registros; `null` = alguém os cadastrou aqui.
+ */
+export async function aoCadastrar(
+  tx: Prisma.TransactionClient,
+  aviso: Aviso,
+  entidadeId: bigint,
+  lista_campo: CampoEntidade[],
+  lista_novo: RegistroNovo[],
+  fluxoOrigem: Fluxo | null = null
+) {
+  await aviso.cadastro(entidadeId, lista_campo, lista_novo, fluxoOrigem);
+
   for (const fluxo of await listarFluxo(tx, { Entidade_origem_id: entidadeId })) {
     const lista_enviar = lista_novo.filter(testeGatilho(fluxo, lista_campo));
 
-    if (lista_enviar.length) await criarLinha(tx, await ligar(tx, fluxo, lista_campo), lista_enviar);
+    if (lista_enviar.length) await criarLinha(tx, aviso, await ligar(tx, fluxo, lista_campo), lista_enviar);
   }
+
+  await atualizarSoma(
+    tx,
+    aviso,
+    entidadeId,
+    lista_novo.map((atual) => ({ anterior: null, atual }))
+  );
 }
 
 /**
  * Cria as linhas de registros que já existem. Precisa da origem travada em modo exclusivo: dois
  * envios ao mesmo tempo tentariam criar a mesma linha.
  *
- * @param usuarioId Quem enviou. `null` = como se o fluxo existisse desde o começo: vale a regra
- * dele, e a linha fica com as datas e as pessoas do registro.
+ * @param manual Alguém escolheu os registros. `false` = como se o fluxo existisse desde o começo:
+ * vale a regra dele, e a linha fica com as datas e as pessoas do registro.
  * @returns Quantas linhas foram criadas. Quem já tinha a sua fica como está.
  */
-export async function enviar(tx: Prisma.TransactionClient, fluxo: Fluxo, lista_campo: CampoEntidade[], lista_id: bigint[], usuarioId: bigint | null) {
+export async function enviar(tx: Prisma.TransactionClient, aviso: Aviso, fluxo: Fluxo, lista_campo: CampoEntidade[], lista_id: bigint[], manual: boolean) {
   const ligacao = await ligar(tx, fluxo, lista_campo);
-  const atende = usuarioId ? () => true : testeGatilho(fluxo, lista_campo);
+  const atende = manual ? () => true : testeGatilho(fluxo, lista_campo);
   let total = 0;
 
   for (const pedaco of emPedaco(lista_id)) {
@@ -246,11 +288,11 @@ export async function enviar(tx: Prisma.TransactionClient, fluxo: Fluxo, lista_c
       .map(({ dados, lista_relacionamento, ...registro }) => ({
         ...registro,
         ...lerValores(dados, lista_relacionamento),
-        ...(usuarioId && autoriaDe(usuarioId)),
+        ...(manual && autoriaDe(aviso.usuarioId)),
       }))
       .filter(atende);
 
-    await criarLinha(tx, ligacao, lista_enviar);
+    await criarLinha(tx, aviso, ligacao, lista_enviar);
     total += lista_enviar.length;
   }
 
@@ -259,60 +301,77 @@ export async function enviar(tx: Prisma.TransactionClient, fluxo: Fluxo, lista_c
 
 // ---------------------------------------------------------------- acompanhar a origem
 
-/** O valor da coluna é diferente nos dois momentos do registro? */
-function testeMudou(lista_campo: CampoEntidade[], anterior: Valores, atual: Valores) {
-  const campoPorChave = porChave(lista_campo);
-
-  return (chave: string) => {
-    const campo = campoPorChave.get(chave);
-
-    if (campo?.tipo === 'relacionamento') return anterior.destinoPorCampo.get(campo.id) !== atual.destinoPorCampo.get(campo.id);
-
-    return !!campo && (anterior.dados[chave] ?? null) !== (atual.dados[chave] ?? null);
-  };
-}
+/** Um registro antes e depois de mudar. */
+export type Alteracao = { anterior: Valores; atual: Valores & { id: bigint } };
 
 /**
- * Leva a alteração de um registro às linhas dele: as colunas trazidas acompanham o valor novo e
- * valem as regras de mudança do fluxo. Se ele ainda não tem linha e passou a atender à regra, ela é
- * criada. Precisa da entidade e do registro travados, na transação da edição.
+ * O que acontece depois que registros são alterados: as notificações da entidade, a mudança nas linhas
+ * deles e nos totais em que eles entram. As colunas trazidas acompanham o valor novo e valem as regras
+ * de mudança do fluxo. Se um registro ainda não tem linha e passou a atender à regra, ela é criada.
+ * Precisa da entidade e dos registros travados, na transação da edição.
+ *
+ * @param fluxoOrigem Fluxo que levou a mudança até estes registros; `null` = alguém os alterou aqui, ou um total deles mudou.
  */
 export async function aoEditar(
   tx: Prisma.TransactionClient,
-  usuarioId: bigint,
+  aviso: Aviso,
   entidadeId: bigint,
   lista_campo: CampoEntidade[],
-  anterior: Valores,
-  atual: Valores & { id: bigint }
+  lista_alteracao: Alteracao[],
+  fluxoOrigem: Fluxo | null = null
 ) {
+  for (const { anterior, atual } of lista_alteracao) await aviso.alteracao(entidadeId, lista_campo, anterior, atual, fluxoOrigem);
+
   const lista_fluxo = await listarFluxo(tx, { Entidade_origem_id: entidadeId });
+  const lista_ligacao: { Fluxo_id: bigint; Registro_origem_id: bigint; Registro_destino_id: bigint }[] = [];
 
-  if (!lista_fluxo.length) return;
-
-  const lista_ligacao = await tx.fluxo_registro.findMany({ where: { Registro_origem_id: atual.id }, select: { Fluxo_id: true, Registro_destino_id: true } });
-  const linhaPorFluxo = new Map(lista_ligacao.map((ligacao) => [ligacao.Fluxo_id, ligacao.Registro_destino_id]));
-  const mudou = testeMudou(lista_campo, anterior, atual);
+  if (lista_fluxo.length)
+    for (const pedaco of emPedaco(lista_alteracao))
+      lista_ligacao.push(
+        ...(await tx.fluxo_registro.findMany({
+          where: { Registro_origem_id: { in: pedaco.map(({ atual }) => atual.id) } },
+          select: { Fluxo_id: true, Registro_origem_id: true, Registro_destino_id: true },
+        }))
+      );
 
   for (const fluxo of lista_fluxo) {
-    const linhaId = linhaPorFluxo.get(fluxo.id);
-
-    if (!linhaId) {
-      if (fluxo.gatilho === 'regra' && testeGatilho(fluxo, lista_campo)(atual))
-        await criarLinha(tx, await ligar(tx, fluxo, lista_campo), [{ ...atual, ...autoriaDe(usuarioId) }]);
-      continue;
-    }
-
     const { origemPorDestino, lista_mudanca } = fluxo.configuracao;
-    const lista_fixo = lista_mudanca.filter((regra) => regra.lista_chave.some(mudou)).map((regra) => regra.valorPorChave);
+    const linhaPorRegistro = new Map(
+      lista_ligacao.flatMap((item) => (item.Fluxo_id === fluxo.id ? [[item.Registro_origem_id, item.Registro_destino_id]] : []))
+    );
+    const atende = fluxo.gatilho === 'regra' ? testeGatilho(fluxo, lista_campo) : () => false;
+    const lista_criar = lista_alteracao.filter(({ atual }) => !linhaPorRegistro.has(atual.id) && atende(atual));
+    const lista_atualizar = lista_alteracao.flatMap(({ anterior, atual }) => {
+      const linhaId = linhaPorRegistro.get(atual.id);
 
-    if (lista_fixo.length || Object.values(origemPorDestino).some(mudou))
-      await atualizarLinha(tx, usuarioId, await ligar(tx, fluxo, lista_campo), linhaId, atual, lista_fixo);
+      if (!linhaId) return [];
+
+      const mudou = testeMudou(lista_campo, anterior, atual);
+      const lista_fixo = lista_mudanca.filter((regra) => regra.lista_chave.some(mudou)).map((regra) => regra.valorPorChave);
+
+      return lista_fixo.length || Object.values(origemPorDestino).some(mudou) ? [{ linhaId, atual, lista_fixo }] : [];
+    });
+
+    if (!lista_criar.length && !lista_atualizar.length) continue;
+
+    const ligacao = await ligar(tx, fluxo, lista_campo);
+
+    if (lista_criar.length)
+      await criarLinha(
+        tx,
+        aviso,
+        ligacao,
+        lista_criar.map(({ atual }) => ({ ...atual, ...autoriaDe(aviso.usuarioId) }))
+      );
+    for (const { linhaId, atual, lista_fixo } of lista_atualizar) await atualizarLinha(tx, aviso, ligacao, linhaId, atual, lista_fixo);
   }
+
+  await atualizarSoma(tx, aviso, entidadeId, lista_alteracao);
 }
 
 async function atualizarLinha(
   tx: Prisma.TransactionClient,
-  usuarioId: bigint,
+  aviso: Aviso,
   ligacao: Ligacao,
   linhaId: bigint,
   origem: Valores,
@@ -326,12 +385,16 @@ async function atualizarLinha(
 
   const momento = new Date();
   // Se duas regras mexem na mesma coluna, vale a última.
-  const atual = [copiar(ligacao, origem), ...lista_fixo.map((fixo) => resolverFixo(ligacao, fixo, momento))].reduce(aplicarMudanca, anterior);
+  const { dados: preenchido, destinoPorCampo } = [copiar(ligacao, origem), ...lista_fixo.map((fixo) => resolverFixo(ligacao, fixo, momento))].reduce(
+    aplicarMudanca,
+    anterior
+  );
+  const dados = calcular(lista_campo_destino, preenchido);
 
-  await tx.registro.update({ where: { id: linhaId }, data: { dados: JSON.stringify(atual.dados), Usuario_atualizador_id: usuarioId } });
-  await indexarRegistro(tx, linhaId, lista_campo_destino, atual.dados);
-  await gravarVinculo(tx, linhaId, anterior.destinoPorCampo, atual.destinoPorCampo);
-  await aoEditar(tx, usuarioId, fluxo.Entidade_destino_id, lista_campo_destino, anterior, { id: linhaId, ...atual });
+  await tx.registro.update({ where: { id: linhaId }, data: { dados: JSON.stringify(dados), Usuario_atualizador_id: aviso.usuarioId } });
+  await indexarRegistro(tx, linhaId, lista_campo_destino, dados);
+  await gravarVinculo(tx, linhaId, anterior.destinoPorCampo, destinoPorCampo);
+  await aoEditar(tx, aviso, fluxo.Entidade_destino_id, lista_campo_destino, [{ anterior, atual: { id: linhaId, dados, destinoPorCampo } }], fluxo);
 }
 
 /**
@@ -364,7 +427,8 @@ export async function sincronizar(tx: Prisma.TransactionClient, fluxo: Fluxo, li
     const lista_nova = lista_linha.flatMap(({ Registro_destino_id, origem, destino }) => {
       // Os objetos ficam para depois do laço: aqui, só o que está em `dados`.
       const anterior = lerValores(destino.dados);
-      const { dados } = aplicarMudanca(anterior, copiar(ligacao, lerValores(origem.dados)));
+      const { dados: preenchido } = aplicarMudanca(anterior, copiar(ligacao, lerValores(origem.dados)));
+      const dados = calcular(lista_campo_destino, preenchido);
       const texto = JSON.stringify(dados);
 
       for (const chave of lista_assumida) if (chave in anterior.dados && anterior.dados[chave] !== dados[chave]) contarPerda(chave);
@@ -372,11 +436,7 @@ export async function sincronizar(tx: Prisma.TransactionClient, fluxo: Fluxo, li
       return texto === destino.dados ? [] : [{ id: Registro_destino_id.toString(), texto }];
     });
 
-    for (const pedaco of emPedacoTexto(lista_nova))
-      await tx.$executeRaw`
-        UPDATE registro r
-        JOIN JSON_TABLE(${JSON.stringify(pedaco)}, '$[*]' COLUMNS (id BIGINT PATH '$.id', texto LONGTEXT PATH '$.texto')) nova ON nova.id = r.id
-        SET r.dados = nova.texto`;
+    await regravar(tx, lista_nova);
   }
 
   // Objetos: os vínculos da coluna são refeitos a partir dos da origem.
@@ -421,10 +481,199 @@ export async function sincronizar(tx: Prisma.TransactionClient, fluxo: Fluxo, li
     lista_campo_destino.filter((campo) => temIndice(campo) && Object.hasOwn(fluxo.configuracao.origemPorDestino, campo.chave))
   );
 
-  for (const seguinte of await listarFluxo(tx, { Entidade_origem_id: fluxo.Entidade_destino_id })) await sincronizar(tx, seguinte, lista_campo_destino);
+  await aoRegravar(tx, fluxo.Entidade_destino_id, lista_campo_destino);
+}
+
+/** Troca o conteúdo de vários registros. Sem `usuarioId`, não conta como alteração: data e autor ficam. */
+async function regravar(tx: Prisma.TransactionClient, lista_nova: { id: string; texto: string }[], usuarioId?: bigint) {
+  const autoria = usuarioId ? Prisma.sql`, r.Usuario_atualizador_id = ${usuarioId}, r.atualizado_em = ${new Date()}` : Prisma.empty;
+
+  for (const pedaco of emPedacoTexto(lista_nova))
+    await tx.$executeRaw`
+      UPDATE registro r
+      JOIN JSON_TABLE(${JSON.stringify(pedaco)}, '$[*]' COLUMNS (id BIGINT PATH '$.id', texto LONGTEXT PATH '$.texto')) nova ON nova.id = r.id
+      SET r.dados = nova.texto${autoria}`;
+}
+
+/** Os registros da entidade foram regravados em massa: as linhas deles e os totais em que eles entram também são refeitos. */
+async function aoRegravar(tx: Prisma.TransactionClient, entidadeId: bigint, lista_campo: CampoEntidade[]) {
+  for (const fluxo of await listarFluxo(tx, { Entidade_origem_id: entidadeId })) await sincronizar(tx, fluxo, lista_campo);
+
+  const lista_soma = await listarSoma(tx, { origemId: entidadeId });
+
+  for (const destinoId of new Set(lista_soma.map((soma) => soma.destinoId))) {
+    await travarEntidade(tx, destinoId, 'exclusiva');
+    await recalcular(tx, destinoId);
+  }
+}
+
+// ---------------------------------------------------------------- colunas calculadas
+
+const ordenarId = (lista_id: Iterable<bigint>) => [...lista_id].sort((a, b) => (a < b ? -1 : 1));
+
+/**
+ * Refaz os totais de que estes registros participam, nas outras entidades: o que entrou, saiu, mudou de
+ * valor ou passou a apontar para outro registro. Precisa da entidade deles travada.
+ *
+ * @param lista_mudanca `anterior` nulo = acabou de ser criado; `atual` nulo = foi excluído.
+ */
+async function atualizarSoma(
+  tx: Prisma.TransactionClient,
+  aviso: Aviso,
+  entidadeId: bigint,
+  lista_mudanca: { anterior: Valores | null; atual: Valores | null }[]
+) {
+  for (const [destinoId, lista_soma] of Map.groupBy(await listarSoma(tx, { origemId: entidadeId }), (soma) => soma.destinoId)) {
+    const lista_id = new Set<bigint>();
+
+    for (const { campoId, valor } of lista_soma)
+      for (const { anterior, atual } of lista_mudanca) {
+        const [de, para] = [anterior, atual].map((valores) => valores?.destinoPorCampo.get(campoId));
+
+        if (de === para && (anterior?.dados[valor] ?? 0) === (atual?.dados[valor] ?? 0)) continue;
+        for (const id of [de, para]) if (id) lista_id.add(id);
+      }
+
+    if (lista_id.size) await regravarSoma(tx, aviso, destinoId, lista_soma, ordenarId(lista_id));
+  }
+}
+
+/**
+ * Regrava os totais destes registros e o que depende deles: as condições do próprio registro, as linhas
+ * dele e os totais seguintes. Para as notificações, quem mudou o registro foi quem fez a ação.
+ */
+async function regravarSoma(tx: Prisma.TransactionClient, aviso: Aviso, entidadeId: bigint, lista_soma: Soma[], lista_id: bigint[]) {
+  disputar(tx, lista_id);
+  await travarEntidade(tx, entidadeId, 'compartilhada');
+
+  const lista_campo = await listarCampo(entidadeId, tx);
+
+  for (const pedaco of emPedaco(lista_id)) {
+    // Dois pagamentos da mesma dívida ao mesmo tempo: o segundo espera aqui, e o banco o recusa, porque ele leu o total de antes.
+    const lista_linha = await tx.$queryRaw<{ id: bigint; dados: string }[]>`
+      SELECT id, dados FROM registro WHERE id IN (${Prisma.join(pedaco)}) ORDER BY id FOR UPDATE`;
+    const totalPorRegistro = await somarRegistro(tx, lista_soma, pedaco);
+    const lista_vinculo = await tx.registro_relacionamento.findMany({
+      where: { Registro_origem_id: { in: pedaco } },
+      select: { Registro_origem_id: true, Campo_entidade_id: true, Registro_destino_id: true },
+    });
+    const vinculoPorRegistro = Map.groupBy(lista_vinculo, (vinculo) => vinculo.Registro_origem_id);
+    const lista_alteracao = lista_linha.flatMap((linha): Alteracao[] => {
+      const id = BigInt(linha.id);
+      const anterior = lerValores(linha.dados, vinculoPorRegistro.get(id));
+      const dados = calcular(lista_campo, anterior.dados, totalPorRegistro.get(id));
+
+      return JSON.stringify(dados) === JSON.stringify(anterior.dados) ? [] : [{ anterior, atual: { id, dados, destinoPorCampo: anterior.destinoPorCampo } }];
+    });
+
+    if (!lista_alteracao.length) continue;
+
+    await regravar(
+      tx,
+      lista_alteracao.map(({ atual }) => ({ id: atual.id.toString(), texto: JSON.stringify(atual.dados) })),
+      aviso.usuarioId
+    );
+    await reindexarCalculo(
+      tx,
+      lista_campo,
+      lista_alteracao.map(({ atual }) => atual)
+    );
+    await aoEditar(tx, aviso, entidadeId, lista_campo, lista_alteracao);
+  }
+}
+
+/**
+ * Refaz as colunas calculadas de todos os registros da entidade: quando o dono muda a conta, ou quando os
+ * registros somados foram regravados. Precisa da entidade travada em modo exclusivo; se a conta mudou, as
+ * entidades que ela soma também (ver `listarEntidadeSomada`).
+ *
+ * Como em `sincronizar`, não é uma alteração do registro: data e autor ficam, e ninguém é avisado.
+ */
+export async function recalcular(tx: Prisma.TransactionClient, entidadeId: bigint) {
+  const lista_campo = await listarCampo(entidadeId, tx);
+  const lista_soma = await listarSoma(tx, { destinoId: entidadeId });
+  let mudou = false;
+
+  for (let ultimo = BigInt(0); ;) {
+    const lista_registro = await tx.registro.findMany({
+      where: { Entidade_id: entidadeId, id: { gt: ultimo } },
+      orderBy: { id: 'asc' },
+      take: 2_000,
+      select: { id: true, dados: true },
+    });
+
+    if (!lista_registro.length) break;
+
+    ultimo = lista_registro[lista_registro.length - 1].id;
+
+    const totalPorRegistro = await somarRegistro(
+      tx,
+      lista_soma,
+      lista_registro.map((registro) => registro.id)
+    );
+    const lista_nova = lista_registro.flatMap(({ id, dados }) => {
+      const texto = JSON.stringify(calcular(lista_campo, lerDados(dados), totalPorRegistro.get(id)));
+
+      return texto === dados ? [] : [{ id: id.toString(), texto }];
+    });
+
+    await regravar(tx, lista_nova);
+    mudou ||= lista_nova.length > 0;
+  }
+
+  await refazerIndice(
+    tx,
+    entidadeId,
+    lista_campo.filter((campo) => campo.calculo && temIndice(campo))
+  );
+  if (mudou) await aoRegravar(tx, entidadeId, lista_campo);
 }
 
 // ---------------------------------------------------------------- exclusão
+
+/**
+ * Apaga registros de uma entidade e refaz os totais em que eles entravam. Vínculos vindos da própria
+ * entidade (inclusive de um registro para si mesmo) saem junto: o campo fica vazio em quem apontava
+ * para eles. Precisa da entidade travada.
+ *
+ * @param fluxo Fluxo que criou estas linhas, quando elas saem porque o registro de origem vai sair.
+ */
+export async function apagarRegistro(tx: Prisma.TransactionClient, aviso: Aviso, entidadeId: bigint, lista_id: bigint[], fluxo: Fluxo | null = null) {
+  if (!lista_id.length) return;
+
+  disputar(tx, lista_id);
+  await aviso.exclusao(entidadeId, lista_id, fluxo);
+
+  const lista_soma = await listarSoma(tx, { origemId: entidadeId });
+  /** Registros que perdem uma parcela do total, por entidade. Depois de apagar, não dá mais para saber. */
+  const somadoPorEntidade = new Map<bigint, Set<bigint>>();
+
+  for (const pedaco of emPedaco(lista_id)) {
+    for (const { campoId, destinoId } of lista_soma) {
+      const lista_vinculo = await tx.registro_relacionamento.findMany({
+        where: { Registro_origem_id: { in: pedaco }, Campo_entidade_id: campoId },
+        select: { Registro_destino_id: true },
+      });
+      const lista_somado = somadoPorEntidade.get(destinoId) ?? new Set();
+
+      for (const vinculo of lista_vinculo) lista_somado.add(vinculo.Registro_destino_id);
+      somadoPorEntidade.set(destinoId, lista_somado);
+    }
+
+    await tx.registro_relacionamento.deleteMany({ where: { Registro_destino_id: { in: pedaco }, campo_entidade: { Entidade_id: entidadeId } } });
+    await tx.registro.deleteMany({ where: { id: { in: pedaco }, Entidade_id: entidadeId } });
+  }
+
+  for (const [destinoId, lista_somado] of somadoPorEntidade)
+    if (lista_somado.size)
+      await regravarSoma(
+        tx,
+        aviso,
+        destinoId,
+        lista_soma.filter((soma) => soma.destinoId === destinoId),
+        ordenarId(lista_somado)
+      );
+}
 
 /**
  * Exclui as linhas criadas a partir destes registros, que vão ser excluídos em seguida. Uma linha
@@ -433,10 +682,11 @@ export async function sincronizar(tx: Prisma.TransactionClient, fluxo: Fluxo, li
  *
  * @returns Registros que não podem ser excluídos, com o nome da entidade da linha que os segura. As linhas deles ficam.
  */
-export async function excluirLinha(tx: Prisma.TransactionClient, lista_id: bigint[]) {
+export async function excluirLinha(tx: Prisma.TransactionClient, aviso: Aviso, lista_id: bigint[]) {
   const bloqueioPorRegistro = new Map<bigint, string>();
+  const fluxoPorId = new Map<bigint, Fluxo>();
   /** Linhas a excluir, por nível: o destino de um fluxo pode ser a origem de outro. `raiz` é o registro pedido. */
-  const lista_nivel: { id: bigint; raiz: bigint; entidadeId: bigint; entidade: string }[][] = [];
+  const lista_nivel: { id: bigint; raiz: bigint; fluxo: Fluxo }[][] = [];
   let raizPorId = new Map(lista_id.map((id) => [id, id]));
 
   while (raizPorId.size) {
@@ -445,23 +695,16 @@ export async function excluirLinha(tx: Prisma.TransactionClient, lista_id: bigin
     for (const pedaco of emPedaco([...raizPorId.keys()])) {
       const lista_ligacao = await tx.fluxo_registro.findMany({
         where: { Registro_origem_id: { in: pedaco } },
-        select: {
-          Registro_origem_id: true,
-          Registro_destino_id: true,
-          alterado: true,
-          fluxo: { select: { Entidade_destino_id: true, destino: { select: { nome: true } } } },
-        },
+        select: { Fluxo_id: true, Registro_origem_id: true, Registro_destino_id: true, alterado: true },
       });
+      const lista_id_fluxo = [...new Set(lista_ligacao.map((ligacao) => ligacao.Fluxo_id))].filter((id) => !fluxoPorId.has(id));
 
-      for (const { Registro_origem_id, Registro_destino_id, alterado, fluxo } of lista_ligacao) {
-        const linha = {
-          id: Registro_destino_id,
-          raiz: raizPorId.get(Registro_origem_id)!,
-          entidadeId: fluxo.Entidade_destino_id,
-          entidade: fluxo.destino.nome,
-        };
+      if (lista_id_fluxo.length) for (const fluxo of await listarFluxo(tx, { id: { in: lista_id_fluxo } })) fluxoPorId.set(fluxo.id, fluxo);
 
-        if (alterado) bloqueioPorRegistro.set(linha.raiz, linha.entidade);
+      for (const { Fluxo_id, Registro_origem_id, Registro_destino_id, alterado } of lista_ligacao) {
+        const linha = { id: Registro_destino_id, raiz: raizPorId.get(Registro_origem_id)!, fluxo: fluxoPorId.get(Fluxo_id)! };
+
+        if (alterado) bloqueioPorRegistro.set(linha.raiz, linha.fluxo.destino.nome);
         lista_linha.push(linha);
       }
     }
@@ -471,25 +714,27 @@ export async function excluirLinha(tx: Prisma.TransactionClient, lista_id: bigin
   }
 
   for (const lista_linha of lista_nivel)
-    for (const [entidadeId, lista] of Map.groupBy(lista_linha, (linha) => linha.entidadeId)) {
+    for (const [entidadeId, lista] of Map.groupBy(lista_linha, (linha) => linha.fluxo.Entidade_destino_id)) {
       await travarEntidade(tx, entidadeId, 'compartilhada');
 
       const linhaPorId = new Map(lista.map((linha) => [linha.id, linha]));
 
       for (const vinculo of await listarVinculoRecebido(tx, entidadeId, [...linhaPorId.keys()])) {
-        const { raiz, entidade } = linhaPorId.get(vinculo.destino)!;
+        const { raiz, fluxo } = linhaPorId.get(vinculo.destino)!;
 
-        bloqueioPorRegistro.set(raiz, entidade);
+        bloqueioPorRegistro.set(raiz, fluxo.destino.nome);
       }
     }
 
   // Do último nível para o primeiro: uma linha só sai depois das que vieram dela.
   for (const lista_linha of lista_nivel.reverse())
-    for (const [entidadeId, lista] of Map.groupBy(lista_linha, (linha) => linha.entidadeId))
+    for (const [fluxo, lista] of Map.groupBy(lista_linha, (linha) => linha.fluxo))
       await apagarRegistro(
         tx,
-        entidadeId,
-        lista.filter((linha) => !bloqueioPorRegistro.has(linha.raiz)).map((linha) => linha.id)
+        aviso,
+        fluxo.Entidade_destino_id,
+        lista.filter((linha) => !bloqueioPorRegistro.has(linha.raiz)).map((linha) => linha.id),
+        fluxo
       );
 
   return bloqueioPorRegistro;
@@ -500,6 +745,7 @@ export async function excluirLinha(tx: Prisma.TransactionClient, lista_id: bigin
 /** Colunas da entidade que o fluxo usa e, nas listas de opções, quais opções. */
 function listarUso({ Entidade_origem_id, configuracao }: Fluxo, entidadeId: bigint): { chave: string; lista_opcao: string[] }[] {
   const { origemPorDestino, rotulo, inicialPorChave, lista_condicao, lista_mudanca } = configuracao;
+  // As colunas das notificações (`lista_aviso`) são sempre colunas trazidas: já estão em `origemPorDestino`.
   const fixo = (valorPorChave: Record<string, string>) => Object.entries(valorPorChave).map(([chave, valor]) => ({ chave, lista_opcao: valor ? [valor] : [] }));
 
   if (Entidade_origem_id === entidadeId)
@@ -519,16 +765,22 @@ function listarUso({ Entidade_origem_id, configuracao }: Fluxo, entidadeId: bigi
 
 type DefinicaoCampo = { nome: string; tipo: string; unico: boolean; Entidade_destino_id: bigint | null; configuracao: string | null };
 
+const mudouTipo = (atual: DefinicaoCampo, novo: DefinicaoCampo) =>
+  !tipoCompativel(atual.tipo as TipoCampo, novo.tipo as TipoCampo) || atual.Entidade_destino_id !== novo.Entidade_destino_id;
+
 /**
- * Recusa uma mudança de estrutura que quebraria um fluxo: excluir, trocar o tipo ou tornar única uma
- * coluna que ele usa, ou tirar uma opção. Precisa da entidade travada em modo exclusivo.
+ * Recusa uma mudança de estrutura que quebraria um fluxo ou uma soma: excluir ou trocar o tipo de uma
+ * coluna que eles usam; tornar única ou calculada uma que o fluxo preenche; ou tirar uma opção dele.
+ * Precisa da entidade travada em modo exclusivo.
  *
  * @param campoPorChave Os campos que mudam, como estão e como ficam (`null` = excluído).
+ * @param excluindoId Entidade que vai ser excluída: as somas dela saem junto.
  */
 export async function conferirEstrutura(
   tx: Prisma.TransactionClient,
   entidadeId: bigint,
-  campoPorChave: Map<string, { atual: DefinicaoCampo; novo: DefinicaoCampo | null }>
+  campoPorChave: Map<string, { atual: DefinicaoCampo; novo: DefinicaoCampo | null }>,
+  excluindoId: bigint | null = null
 ) {
   for (const fluxo of await listarFluxo(tx, { OR: [{ Entidade_origem_id: entidadeId }, { Entidade_destino_id: entidadeId }] }))
     for (const { chave, lista_opcao } of listarUso(fluxo, entidadeId)) {
@@ -537,19 +789,31 @@ export async function conferirEstrutura(
       if (!campo) continue;
 
       const { atual, novo } = campo;
-      const mudaTipo = novo && (!tipoCompativel(atual.tipo as TipoCampo, novo.tipo as TipoCampo) || atual.Entidade_destino_id !== novo.Entidade_destino_id);
       const formatoNovo = novo && lerFormato(novo.configuracao);
+      const recebe = fluxo.Entidade_destino_id === entidadeId;
       const problema = !novo
         ? 'não pode ser excluído'
-        : mudaTipo
+        : mudouTipo(atual, novo)
           ? 'não pode mudar de tipo'
-          : novo.unico && fluxo.Entidade_destino_id === entidadeId
+          : recebe && novo.unico
             ? 'não pode ser único'
-            : novo.tipo === 'opcao' && lista_opcao.some((opcao) => !ehOpcao(formatoNovo!, opcao))
-              ? 'perderia uma opção em uso'
-              : null;
+            : recebe && lerCalculo(novo.configuracao)
+              ? 'não pode ser calculado'
+              : novo.tipo === 'opcao' && lista_opcao.some((opcao) => !ehOpcao(formatoNovo!, opcao))
+                ? 'perderia uma opção em uso'
+                : null;
 
       if (problema) throw new ErroIntegridade(`O campo "${atual.nome}" ${problema}: ele faz parte do fluxo ${nomearFluxo(fluxo)}. Altere o fluxo antes.`);
+    }
+
+  for (const { campo: objeto, valor, nome, destinoId, destinoNome } of await listarSoma(tx, { origemId: entidadeId }))
+    for (const chave of destinoId === excluindoId ? [] : [objeto, valor]) {
+      const campo = campoPorChave.get(chave);
+
+      if (campo && (!campo.novo || mudouTipo(campo.atual, campo.novo)))
+        throw new ErroIntegridade(
+          `O campo "${campo.atual.nome}" não pode ${campo.novo ? 'mudar de tipo' : 'ser excluído'}: a coluna "${nome}" de ${destinoNome} soma os registros por ele. Altere essa coluna antes.`
+        );
     }
 }
 
@@ -563,9 +827,13 @@ export async function aoRenomearOpcao(tx: Prisma.TransactionClient, entidadeId: 
     if (Object.values(fluxo.configuracao.origemPorDestino).some((chave) => lista_chave.includes(chave))) await sincronizar(tx, fluxo, lista_campo);
 }
 
-/** Por que a entidade não pode ser excluída, se algum fluxo passa por ela; `null` se nenhum passa. */
-export async function bloqueioFluxo(db: Banco, entidadeId: bigint) {
+/** Por que a entidade não pode ser excluída, se algum fluxo passa por ela ou se outra soma os registros dela; `null` se nada depende dela. */
+export async function bloqueioEntidade(db: Banco, entidadeId: bigint) {
   const [fluxo] = await listarFluxo(db, { OR: [{ Entidade_origem_id: entidadeId }, { Entidade_destino_id: entidadeId }] });
 
-  return fluxo ? `Esta entidade faz parte do fluxo ${nomearFluxo(fluxo)}. Exclua o fluxo antes.` : null;
+  if (fluxo) return `Esta entidade faz parte do fluxo ${nomearFluxo(fluxo)}. Exclua o fluxo antes.`;
+
+  const [soma] = await listarSoma(db, { origemId: entidadeId });
+
+  return soma ? `A coluna "${soma.nome}" de ${soma.destinoNome} soma os registros desta entidade. Altere essa coluna antes.` : null;
 }

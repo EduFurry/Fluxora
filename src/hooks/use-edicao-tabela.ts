@@ -1,6 +1,7 @@
 'use client';
 
 import { editarCelula } from '@/app/actions/registros';
+import { useNotificacao } from '@/components/notificacoes/provedor';
 import type { ColunaTabela, RegistroTabela } from '@/components/registros/tipos';
 import type { CampoTabela } from '@/lib/edicao-tabela';
 import { montarSchemaRegistro, valorParaEntrada, type EntradaPorChave, type ValorRegistro } from '@/lib/schemas/registros';
@@ -55,6 +56,7 @@ const SEM_CONEXAO = 'Não foi possível salvar. Confira a conexão e tente de no
  */
 export function useEdicaoTabela(lista_coluna: ColunaTabela[], lista_registro: RegistroTabela[], formulario: string | null) {
   const router = useRouter();
+  const { verificar } = useNotificacao();
   const [alteradoPorId, setAlteradoPorId] = useState(NENHUM_ALTERADO);
   const [rascunhoPorCelula, setRascunhoPorCelula] = useState<ReadonlyMap<string, Rascunho>>(new Map());
   /** Há telas guardadas no navegador (botão Voltar) com os valores de antes das alterações. */
@@ -120,6 +122,8 @@ export function useEdicaoTabela(lista_coluna: ColunaTabela[], lista_registro: Re
     if (atual) {
       desatualizado.current = true;
       setAlteradoPorId((alterado) => new Map(alterado).set(atual.id, atual));
+      // A tela não é recarregada: sem isto, o que a alteração avisou só apareceria na próxima consulta.
+      verificar();
     }
     if (!('erro' in resultado)) return definirRascunho(celula, null, rascunho);
 

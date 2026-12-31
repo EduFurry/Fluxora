@@ -7,8 +7,9 @@ import { casasCampo, formatarValor } from '@/lib/formatos';
 import { formatarDataHora } from '@/lib/helpers';
 import { prisma } from '@/lib/prisma';
 import type { CampoEntidade } from '@/lib/registros';
-import { ehData, ehNumerico, SIMBOLO_MOEDA, type FormatoCampo, type TipoCampo } from '@/lib/schemas/entidades';
-import { COR_EXCEL, regraCelula, type RegraFormatacao } from '@/lib/schemas/formatacao';
+import { COR_EXCEL } from '@/lib/schemas/cores';
+import { corOpcao, ehData, ehNumerico, SIMBOLO_MOEDA, type FormatoCampo, type TipoCampo } from '@/lib/schemas/entidades';
+import { regraCelula, type RegraFormatacao } from '@/lib/schemas/formatacao';
 import type { FormatoExportacao } from '@/lib/schemas/selecao';
 import ExcelJS from 'exceljs';
 import { PassThrough, Readable } from 'node:stream';
@@ -269,15 +270,17 @@ function excel({ nomeEntidade, lista_coluna, lista_campo, lista_id, lista_regra,
         ]);
 
         lista_coluna.forEach((coluna, i) => {
-          const regra = regraCelula(regraPorChave.get(coluna.chave), coluna.tipo, valorColuna(coluna, registro), hojeTexto);
-
-          if (!regra) return;
-
-          const cor = COR_EXCEL[regra.cor];
+          const valor = valorColuna(coluna, registro);
+          const regra = regraCelula(regraPorChave.get(coluna.chave), coluna.tipo, valor, hojeTexto);
+          const bandeira = coluna.tipo === 'opcao' && corOpcao(coluna.formato, valor);
           const celula = linha.getCell(i + 2);
 
-          celula.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: `FF${cor.fundo}` } };
-          celula.font = { color: { argb: `FF${cor.texto}` }, bold: regra.negrito };
+          if (regra) {
+            const cor = COR_EXCEL[regra.cor];
+
+            celula.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: `FF${cor.fundo}` } };
+            celula.font = { color: { argb: `FF${cor.texto}` }, bold: regra.negrito };
+          } else if (bandeira) celula.font = { color: { argb: `FF${COR_EXCEL[bandeira].bandeira}` } };
         });
 
         linha.commit();

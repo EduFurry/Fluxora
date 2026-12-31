@@ -1,5 +1,6 @@
 'use client';
 
+import { nomearOpcao } from '@/components/registros/bandeira';
 import { EntradaNumero } from '@/components/registros/entrada-numero';
 import { PesquisaRegistros } from '@/components/registros/pesquisa-registros';
 import type { CampoPreenchimento } from '@/components/registros/tipos';
@@ -67,7 +68,7 @@ export function EntradaCampo({ campo, formulario, valor, rotulo, aoAlterar, naTa
       return (
         <div className="flex min-w-0 gap-1">
           <Select
-            items={lista_opcao.map((opcao) => ({ value: opcao.valor, label: opcao.rotulo }))}
+            items={lista_opcao.map((opcao) => ({ value: opcao.valor, label: nomearOpcao(opcao) }))}
             value={valor || null}
             onValueChange={(novo) => aoAlterar(novo ?? '')}
             defaultOpen={aberto}
@@ -79,7 +80,7 @@ export function EntradaCampo({ campo, formulario, valor, rotulo, aoAlterar, naTa
             <SelectContent>
               {lista_opcao.map((opcao) => (
                 <SelectItem key={opcao.valor} value={opcao.valor}>
-                  {opcao.rotulo}
+                  {nomearOpcao(opcao)}
                 </SelectItem>
               ))}
               {naTabela && podeLimpar && (

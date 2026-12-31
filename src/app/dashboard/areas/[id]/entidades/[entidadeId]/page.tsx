@@ -10,10 +10,12 @@ import { exigirSessao } from '@/lib/dal';
 import { agora } from '@/lib/datas';
 import { COOKIE_MODO, lerModo } from '@/lib/edicao-tabela';
 import { listarFluxoEntidade } from '@/lib/fluxos';
+import { listarNotificacao, listarRegraNotificacao } from '@/lib/notificacoes';
 import { prisma } from '@/lib/prisma';
 import { listarCampo, listarCampoAvulso, listarLayout } from '@/lib/registros';
 import { parseId } from '@/lib/schemas/comum';
-import { decodificarFiltro, filtroPadrao, PARAMETRO_FILTRO, sanitizarFiltro } from '@/lib/schemas/filtros';
+import { decodificarFiltro, filtroCondicao, filtroPadrao, PARAMETRO_FILTRO, sanitizarFiltro } from '@/lib/schemas/filtros';
+import { MAXIMO_AVISO_TABELA } from '@/lib/schemas/notificacoes';
 import { Settings2Icon } from 'lucide-react';
 import { cookies } from 'next/headers';
 import Link from 'next/link';
@@ -50,7 +52,7 @@ export default async function Page({ params, searchParams }: Props) {
   const podeEditar = podeEditarRegistro(papel);
   const [lista_campo_entidade, fluxo] = await Promise.all([listarCampo(entidadeId), listarFluxoEntidade(entidadeId)]);
   const lista_campo = filtrarCampo(acesso, lista_campo_entidade);
-  const lista_coluna = lista_campo.map((campo) => ({ chave: campo.chave, nome: campo.nome, tipo: campo.tipo, formato: campo.formato }));
+  const lista_coluna = lista_campo.map(({ chave, nome, tipo, formato, calculo }) => ({ chave, nome, tipo, formato, calculado: !!calculo }));
   // Quem só lê também recebe os layouts: a tabela usa os rótulos do formulário.
   const lista_layout_entidade = await listarLayout(entidadeId, lista_campo);
   const lista_layout = podeEditar ? filtrarLayout(acesso, lista_layout_entidade) : lista_id_campo ? [] : lista_layout_entidade;
@@ -60,17 +62,27 @@ export default async function Page({ params, searchParams }: Props) {
   // Pendências são de quem pode corrigi-las, e só de um formulário que existe.
   if (!podeEditar || !lista_layout.some((layout) => chaveLayout(layout) === filtro.pendencias)) filtro.pendencias = null;
 
+  const dono = papel === 'dono';
+
+  async function carregarRegraNotificacao() {
+    const lista_regra = await listarRegraNotificacao(entidadeId);
+    const lista_condicao = lista_regra.flatMap((regra) => regra.lista_condicao);
+
+    return { lista_regra, nomePorId: await rotularFiltro(filtroCondicao(lista_condicao), lista_campo) };
+  }
+
   const opcaoConsulta = { lote: Number.parseInt(parametro(busca.lote) ?? '1', 10) || 1, tudo: parametro(busca.tudo) === '1' };
 
-  const [consulta, rotuloPorId, lista_regra_entidade, totalEntidade, totalPendenciaPorLayout] = await Promise.all([
+  const [consulta, rotuloPorId, lista_regra_entidade, totalEntidade, totalPendenciaPorLayout, naoVista, notificacao] = await Promise.all([
     carregarLote(entidadeId, lista_campo, filtro, podeEditar ? lista_layout : [], fluxo, opcaoConsulta),
     rotularFiltro(filtro, lista_campo),
     listarRegraFormatacao(entidadeId),
     prisma.registro.count({ where: { Entidade_id: entidadeId } }),
     podeEditar ? contarPendencia(entidadeId, lista_campo, lista_layout, fluxo) : null,
+    listarNotificacao(usuario.id, { entidadeId, soNova: true }, MAXIMO_AVISO_TABELA),
+    dono ? carregarRegraNotificacao() : null,
   ]);
 
-  const dono = papel === 'dono';
   const lista_chave = new Set(lista_coluna.map((coluna) => coluna.chave));
   const lista_regra = lista_regra_entidade.filter((regra) => lista_chave.has(regra.chave));
   const lista_entrada = fluxo.lista_entrada.map((entrada) => ({ ...entrada, lista_chave: entrada.lista_chave.filter((chave) => lista_chave.has(chave)) }));
@@ -127,6 +139,8 @@ export default async function Page({ params, searchParams }: Props) {
           filtro={filtro}
           rotuloPorId={rotuloPorId}
           lista_regra={lista_regra}
+          notificacao={notificacao}
+          naoVista={naoVista}
           totalPendenciaPorLayout={totalPendenciaPorLayout}
           fluxo={{ ...fluxo, lista_entrada }}
           momento={agora()}

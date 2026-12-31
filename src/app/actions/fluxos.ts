@@ -7,11 +7,12 @@ import { resolverSelecao } from '@/lib/consulta-registros';
 import { verificarSessao } from '@/lib/dal';
 import { enviar, listarFluxo, paraColuna, sincronizar } from '@/lib/fluxos';
 import { conflitoConcorrencia, emTransacao, ErroIntegridade, MENSAGEM_CONFLITO, travarEntidade } from '@/lib/integridade';
+import { abrirAviso } from '@/lib/notificacoes';
 import { prisma } from '@/lib/prisma';
 import { type CampoEntidade, listarCampo } from '@/lib/registros';
 import { parseId } from '@/lib/schemas/comum';
 import { aceitaIndice, ehNumerico, ehOpcao, listarOpcao, MAXIMO_OPCAO } from '@/lib/schemas/entidades';
-import { sanitizarFiltro } from '@/lib/schemas/filtros';
+import { filtroCondicao, sanitizarFiltro } from '@/lib/schemas/filtros';
 import {
   aceitaColuna,
   aceitaValorFixo,
@@ -26,6 +27,7 @@ import {
 } from '@/lib/schemas/fluxos';
 import { normalizarPadrao } from '@/lib/schemas/regras';
 import { selecaoSchema } from '@/lib/schemas/selecao';
+import { listarSoma, paraPar } from '@/lib/somas';
 import { comparavel } from '@/lib/texto';
 import { revalidatePath } from 'next/cache';
 import { randomUUID } from 'node:crypto';
@@ -108,7 +110,10 @@ async function escolherOpcao(tx: Prisma.TransactionClient, { id, nome, formato }
     TAMANHO_OPCAO
   );
 
-  await tx.campo_entidade.update({ where: { id }, data: { configuracao: JSON.stringify({ rotuloPorOpcao: { ...formato.rotuloPorOpcao, [opcao]: rotulo } }) } });
+  await tx.campo_entidade.update({
+    where: { id },
+    data: { configuracao: JSON.stringify({ rotuloPorOpcao: { ...formato.rotuloPorOpcao, [opcao]: rotulo }, corPorOpcao: formato.corPorOpcao }) },
+  });
 
   return opcao;
 }
@@ -163,7 +168,8 @@ async function montarConfiguracao(
   } else if (entrada.rotulo) {
     const campo = buscar(destinoPorChave, entrada.rotulo.destino!);
 
-    if (campo.tipo !== 'opcao') throw new ErroIntegridade(`A coluna "${campo.nome}" não pode mostrar a origem: ela precisa ser uma lista de opções.`);
+    if (campo.tipo !== 'opcao' || campo.calculo)
+      throw new ErroIntegridade(`A coluna "${campo.nome}" não pode mostrar a origem: ela precisa ser uma lista de opções, sem cálculo.`);
 
     rotulo =
       anterior?.rotulo?.chave === campo.chave
@@ -222,7 +228,7 @@ async function montarConfiguracao(
       Object.entries(valorPorChave).flatMap(([chave, bruto]): [string, string][] => {
         const campo = buscar(destinoPorChave, chave);
 
-        if (lista_chave_trazida.has(chave) || !aceitaValorFixo(campo)) throw new ErroIntegridade(TELA_DESATUALIZADA);
+        if (lista_chave_trazida.has(chave) || !aceitaValorFixo(paraColuna(campo))) throw new ErroIntegridade(TELA_DESATUALIZADA);
         if (!bruto) return aceitaVazio ? [[chave, '']] : [];
 
         const valor = normalizarPadrao(bruto, campo);
@@ -237,7 +243,7 @@ async function montarConfiguracao(
   const lista_condicao = entrada.gatilho === 'regra' ? entrada.lista_condicao : [];
 
   if (entrada.gatilho === 'regra' && !lista_condicao.length) throw new ErroIntegridade('Adicione pelo menos uma condição à regra.');
-  if (sanitizarFiltro({ periodo: null, condicoes: lista_condicao, pendencias: null }, lista_campo_origem).condicoes.length !== lista_condicao.length)
+  if (sanitizarFiltro(filtroCondicao(lista_condicao), lista_campo_origem).condicoes.length !== lista_condicao.length)
     throw new ErroIntegridade('Uma das condições está incompleta ou não vale mais. Confira a regra.');
 
   for (const { chave, ids } of lista_condicao) {
@@ -246,9 +252,21 @@ async function montarConfiguracao(
     if (tipo === 'opcao' && ids?.some((opcao) => !ehOpcao(formato, opcao))) throw new ErroIntegridade(TELA_DESATUALIZADA);
   }
 
+  // ---------------------------------------------------- notificações
+  const lista_chave_levada = Object.values(origemPorDestino);
+
+  // Quem é avisado vê o destino: de uma coluna que não chega lá, ele não pode saber.
+  if (entrada.lista_aviso.some((regra) => regra.lista_chave?.some((chave) => !lista_chave_levada.includes(chave))))
+    throw new ErroIntegridade(`As notificações só acompanham colunas que vão para ${destino.nome}. Confira as colunas escolhidas nelas.`);
+
   return {
     origemPorDestino,
     rotulo,
+    lista_aviso: entrada.lista_aviso.map((regra) => ({
+      ...regra,
+      lista_chave: regra.evento === 'alteracao' && regra.lista_chave ? [...new Set(regra.lista_chave)] : null,
+      lista_condicao: [],
+    })),
     inicialPorChave: fixar(entrada.inicialPorChave, false),
     lista_condicao,
     lista_mudanca: entrada.lista_mudanca.map(({ lista_chave, valorPorChave }) => ({
@@ -311,6 +329,7 @@ export async function salvarFluxo(fluxoIdTexto: unknown, dados: unknown): Promis
           SELECT Entidade_origem_id AS origem, Entidade_destino_id AS destino FROM fluxo LOCK IN SHARE MODE`;
         const impedimento = impedimentoPar(
           lista_par.map((par) => ({ origem: String(par.origem), destino: String(par.destino) })),
+          (await listarSoma(tx)).map(paraPar),
           { origem: origem.id.toString(), destino: destino.id.toString() }
         );
 
@@ -340,14 +359,19 @@ export async function salvarFluxo(fluxoIdTexto: unknown, dados: unknown): Promis
       if (!entrada.enviarExistente || entrada.gatilho === 'manual') return 0;
 
       const lista_registro = await tx.registro.findMany({ where: { Entidade_id: origem.id }, orderBy: { id: 'asc' }, select: { id: true } });
-
-      return enviar(
+      const aviso = abrirAviso(tx, usuario.id);
+      const total = await enviar(
         tx,
+        aviso,
         fluxo,
         lista_campo,
         lista_registro.map((registro) => registro.id),
-        null
+        false
       );
+
+      await aviso.gravar();
+
+      return total;
     }, TEMPO_LIMITE);
   } catch (erro) {
     return { erro: mensagemErro(erro, 'Não foi possível salvar o fluxo. Tente novamente.') };
@@ -424,8 +448,11 @@ export async function enviarRegistro(fluxoIdTexto: unknown, selecaoBruta: unknow
       if (mudou) throw new ErroIntegridade('Os registros que atendem aos filtros mudaram desde a seleção. Confira a tabela e tente de novo; nada foi enviado.');
       if (!lista_id.length) throw new ErroIntegridade('Nenhum dos registros selecionados existe mais.');
 
+      const aviso = abrirAviso(tx, usuario.id);
       // Do mais antigo ao mais novo, para as linhas ficarem na mesma ordem no destino.
-      const totalEnviado = await enviar(tx, fluxo, lista_campo, lista_id.reverse(), usuario.id);
+      const totalEnviado = await enviar(tx, aviso, fluxo, lista_campo, lista_id.reverse(), true);
+
+      await aviso.gravar();
 
       return { totalEnviado, totalExistente: lista_id.length - totalEnviado };
     }, TEMPO_LIMITE);

@@ -18,6 +18,9 @@ const adapter = new PrismaMariaDb({
   password: senha,
   database: process.env.DB_NAME!,
   connectionLimit: 5,
+  // Uma linha que mudou depois que a transação começou não é regravada com dados velhos: o banco recusa, e `emTransacao`
+  // repete. É o padrão do MariaDB desde o 11.6.2, mas a hospedagem pode tê-lo desligado. Versões sem a opção ignoram o comentário.
+  initSql: 'SET @isolamento = 1 /*M!110602 , SESSION innodb_snapshot_isolation = 1 */',
 });
 
 export const prisma = globalPrisma.prisma ?? new PrismaClient({ adapter });

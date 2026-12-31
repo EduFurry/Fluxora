@@ -2,11 +2,12 @@
 
 import { salvarFluxo } from '@/app/actions/fluxos';
 import { EntradaFixa } from '@/components/formularios/entrada-fixa';
+import { editarRegra, EditorRegra, lerRegraEditada, novaRegra } from '@/components/notificacoes/editor-regra';
 import { Escolha } from '@/components/registros/escolha';
+import { EscolherColuna } from '@/components/registros/escolher-coluna';
 import { LinhaCondicao } from '@/components/registros/linha-condicao';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Label } from '@/components/ui/label';
 import { normalizarNome, ROTULO_TIPO_CAMPO } from '@/lib/schemas/entidades';
 import { condicaoCompleta, type CondicaoFiltro, OPERADOR_FILTRO_POR_TIPO } from '@/lib/schemas/filtros';
@@ -24,6 +25,7 @@ import {
   type ParFluxo,
   ROTULO_GATILHO,
 } from '@/lib/schemas/fluxos';
+import { LISTA_AVISO_PADRAO, MAXIMO_REGRA_NOTIFICACAO, type RegraNotificacao } from '@/lib/schemas/notificacoes';
 import { padraoParaTela } from '@/lib/schemas/regras';
 import { cn } from '@/lib/utils_shadcn';
 import { ArrowRightIcon, EyeIcon, HandIcon, ListChecksIcon, LoaderCircle, PlusIcon, Trash2Icon, XIcon, ZapIcon } from 'lucide-react';
@@ -52,6 +54,8 @@ type Props = {
   lista_entidade: EntidadeFluxo[];
   /** Fluxos que já existem, com a coluna do destino que mostra a origem. */
   lista_par: (ParFluxo & { rotulo: string | null })[];
+  /** Entidades ligadas por uma coluna que soma os registros da outra. */
+  lista_soma: ParFluxo[];
   fluxo?: FluxoInicial;
 };
 
@@ -102,8 +106,10 @@ function valorParaTela(destino: EntidadeFluxo | undefined, valorPorChave: Record
   );
 }
 
+const montarAviso = (lista_aviso: RegraNotificacao[]) => lista_aviso.map((regra, i) => editarRegra(regra, `inicial-${i}`));
+
 /** Cria um fluxo entre duas entidades ou, recebendo `fluxo`, altera um existente. */
-export function FluxoForm({ areaId, lista_entidade, lista_par, fluxo }: Props) {
+export function FluxoForm({ areaId, lista_entidade, lista_par, lista_soma, fluxo }: Props) {
   const entidadePorId = new Map(lista_entidade.map((entidade) => [entidade.id, entidade]));
   const [origemId, setOrigemId] = useState(fluxo?.origemId ?? null);
   const [destinoId, setDestinoId] = useState(fluxo?.destinoId ?? null);
@@ -126,11 +132,12 @@ export function FluxoForm({ areaId, lista_entidade, lista_par, fluxo }: Props) {
         valorPorChave: valorParaTela(destino, regra.valorPorChave),
       })) ?? []
   );
+  const [lista_aviso, setListaAviso] = useState(() => montarAviso(fluxo?.configuracao.lista_aviso ?? LISTA_AVISO_PADRAO));
   const [enviarExistente, setEnviarExistente] = useState(!fluxo);
   const [salvando, startTransition] = useTransition();
   const router = useRouter();
 
-  const impedimento = !fluxo && origem && destino ? impedimentoPar(lista_par, { origem: origem.id, destino: destino.id }) : null;
+  const impedimento = !fluxo && origem && destino ? impedimentoPar(lista_par, lista_soma, { origem: origem.id, destino: destino.id }) : null;
   const pronto = origem && destino && !impedimento;
 
   /** Outra entidade: colunas, condições e valores eram das de antes. */
@@ -146,6 +153,7 @@ export function FluxoForm({ areaId, lista_entidade, lista_par, fluxo }: Props) {
     setRotulo(rotuloNovo);
     setEscolhaPorColuna(de && para ? sugerirColuna(de, para, rotuloNovo) : {});
     setListaMudanca([]);
+    setListaAviso(montarAviso(LISTA_AVISO_PADRAO));
     if (novaOrigem !== origemId) setListaCondicao([]);
     if (novoDestino !== destinoId) setInicialPorChave({});
   }
@@ -201,6 +209,10 @@ export function FluxoForm({ areaId, lista_entidade, lista_par, fluxo }: Props) {
     if (incompleta) return void toast.error(`Complete ou remova a condição de "${colunaPorChave.get(incompleta.chave)!.nome}".`);
     if (gatilho === 'regra' && !lista_condicao.length) return void toast.error('Adicione pelo menos uma condição à regra.');
 
+    const lista_regra_aviso = lerRegraEditada(lista_aviso, lista_levada);
+
+    if ('erro' in lista_regra_aviso) return void toast.error(lista_regra_aviso.erro);
+
     startTransition(async () => {
       const resultado = await salvarFluxo(fluxo?.id ?? null, {
         Entidade_origem_id: origem.id,
@@ -214,6 +226,7 @@ export function FluxoForm({ areaId, lista_entidade, lista_par, fluxo }: Props) {
         rotulo: rotulo === NAO_LEVAR ? null : { destino: rotulo === CRIAR ? null : rotulo },
         inicialPorChave: soPropria(inicialPorChave),
         lista_mudanca: lista_mudanca.map((regra) => ({ lista_chave: regra.lista_chave, valorPorChave: soPropria(regra.valorPorChave) })),
+        lista_aviso: lista_regra_aviso,
         enviarExistente: enviarExistente && gatilho !== 'manual',
       });
 
@@ -348,7 +361,7 @@ export function FluxoForm({ areaId, lista_entidade, lista_par, fluxo }: Props) {
                   lista_item={[
                     { valor: CRIAR, rotulo: `Criar a coluna "${nomeRotulo}"` },
                     ...destino.lista_coluna
-                      .filter((coluna) => coluna.tipo === 'opcao' && (coluna.chave === rotulo || !lista_chave_trazida.has(coluna.chave)))
+                      .filter((coluna) => coluna.tipo === 'opcao' && !coluna.calculado && (coluna.chave === rotulo || !lista_chave_trazida.has(coluna.chave)))
                       .map((coluna) => ({ valor: coluna.chave, rotulo: coluna.nome })),
                     { valor: NAO_LEVAR, rotulo: 'Não levar' },
                   ]}
@@ -411,8 +424,9 @@ export function FluxoForm({ areaId, lista_entidade, lista_par, fluxo }: Props) {
               </div>
             ) : (
               <p className="text-muted-foreground rounded-xl border border-dashed p-4 text-sm">
-                {destino.nome} não tem colunas próprias. Crie nela as que só existem lá, como Situação e Data da conferência, e volte aqui para definir como
-                elas começam.
+                {destino.lista_coluna.some((coluna) => !lista_chave_trazida.has(coluna.chave))
+                  ? `Não há o que preencher aqui: as outras colunas de ${destino.nome} são calculadas, únicas ou objetos.`
+                  : `${destino.nome} não tem colunas próprias. Crie nela as que só existem lá, como Situação e Data da conferência, e volte aqui para definir como elas começam.`}
               </p>
             )}
           </Secao>
@@ -447,6 +461,31 @@ export function FluxoForm({ areaId, lista_entidade, lista_par, fluxo }: Props) {
             </Secao>
           )}
 
+          <Secao
+            titulo="Notificações"
+            descricao={`Avise quem vê ${destino.nome} do que acontece em ${origem.nome}. A linha fica marcada na tabela até a pessoa dizer que viu.`}>
+            <EditorRegra
+              lista_regra={lista_aviso}
+              aoAlterar={setListaAviso}
+              lista_coluna={lista_levada}
+              origem={origem.nome}
+              rotularAusente={(chave) =>
+                `${origem.lista_coluna.find((coluna) => coluna.chave === chave)?.nome ?? 'Coluna excluída'} (não vai para ${destino.nome})`
+              }
+              desabilitado={salvando}
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="justify-self-start"
+              onClick={() => setListaAviso((atual) => [...atual, novaRegra(true)])}
+              disabled={salvando || lista_aviso.length >= MAXIMO_REGRA_NOTIFICACAO}>
+              <PlusIcon />
+              Adicionar notificação
+            </Button>
+          </Secao>
+
           {totalSemLinha > 0 && (
             <Secao titulo="Registros que já existem">
               {gatilho === 'manual' ? (
@@ -459,7 +498,7 @@ export function FluxoForm({ areaId, lista_entidade, lista_par, fluxo }: Props) {
                   <span>
                     Criar agora a linha {totalSemLinha === 1 ? 'do registro' : `dos ${totalSemLinha.toLocaleString('pt-BR')} registros`} de {origem.nome} que{' '}
                     {fluxo ? (totalSemLinha === 1 ? 'ainda não tem' : 'ainda não têm') : totalSemLinha === 1 ? 'já existe' : 'já existem'}
-                    {gatilho === 'regra' && ', se cumprirem a regra'}
+                    {gatilho === 'regra' && `, se ${totalSemLinha === 1 ? 'cumprir' : 'cumprirem'} a regra`}
                   </span>
                 </Label>
               )}
@@ -508,36 +547,6 @@ function LinhaColuna({ nome, detalhe, apagada, children }: { nome: string; detal
       </div>
       {children}
     </div>
-  );
-}
-
-/** Botão com a lista de colunas que ainda podem ser acrescentadas. */
-function EscolherColuna({
-  titulo,
-  lista_coluna,
-  desabilitado,
-  aoEscolher,
-}: {
-  titulo: string;
-  lista_coluna: ColunaFluxo[];
-  desabilitado: boolean;
-  aoEscolher: (coluna: ColunaFluxo) => void;
-}) {
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={<Button type="button" variant="outline" size="sm" className="justify-self-start" disabled={desabilitado || !lista_coluna.length} />}>
-        <PlusIcon />
-        {titulo}
-      </DropdownMenuTrigger>
-      <DropdownMenuContent className="w-auto min-w-48">
-        {lista_coluna.map((coluna) => (
-          <DropdownMenuItem key={coluna.chave} onClick={() => aoEscolher(coluna)}>
-            {coluna.nome}
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
   );
 }
 

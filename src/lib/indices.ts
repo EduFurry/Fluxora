@@ -112,6 +112,22 @@ export async function indexarNovo(
   );
 }
 
+/** Atualiza os índices das colunas calculadas nestes registros. Uma soma sempre tem valor, e por isso sempre tem o que apagar aqui. */
+export async function reindexarCalculo(
+  tx: Prisma.TransactionClient,
+  lista_campo: (CampoIndexavel & { calculo: unknown })[],
+  lista_registro: { id: bigint; dados: Record<string, unknown> }[]
+) {
+  const lista_indexado = lista_campo.filter((campo) => campo.calculo && temIndice(campo));
+
+  if (!lista_indexado.length || !lista_registro.length) return;
+
+  await tx.registro_indice.deleteMany({
+    where: { Campo_entidade_id: { in: lista_indexado.map((campo) => campo.id) }, Registro_id: { in: lista_registro.map((registro) => registro.id) } },
+  });
+  await indexarNovo(tx, lista_indexado, lista_registro);
+}
+
 export async function apagarIndice(tx: Prisma.TransactionClient, lista_id_campo: bigint[]) {
   if (lista_id_campo.length) await tx.registro_indice.deleteMany({ where: { Campo_entidade_id: { in: lista_id_campo } } });
 }
